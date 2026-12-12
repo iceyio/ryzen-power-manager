@@ -1,0 +1,30 @@
+[Unit]
+Description=ryzen-tdp-manager daemon (AMD Ryzen power limits)
+Documentation=https://github.com/isaiah76/ryzen-tdp-manager
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/tdpd
+ExecReload=/usr/bin/tdpctl reload
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=ryzen-tdp-manager
+RuntimeDirectoryMode=0755
+StateDirectory=ryzen-tdp-manager
+StateDirectoryMode=0700
+
+# Modest hardening. No PrivateDevices= or ProtectKernelTunables=: ryzenadj
+# needs /dev/mem or the ryzen_smu sysfs interface.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

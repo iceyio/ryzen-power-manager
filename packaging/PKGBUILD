@@ -1,0 +1,47 @@
+# Maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
+pkgname=ryzen-tdp-manager
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="TDP manager daemon, CLI and tray for AMD Ryzen mobile APUs (wraps ryzenadj)"
+arch=('x86_64')
+url="https://github.com/isaiah76/ryzen-tdp-manager"
+license=('MIT OR Apache-2.0')
+depends=('ryzenadj' 'gcc-libs' 'glibc')
+makedepends=('cargo')
+optdepends=('ryzen_smu-dkms-git: SMU access without iomem=relaxed')
+backup=('etc/ryzen-tdp-manager/config.toml')
+install=ryzen-tdp-manager.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Run updpkgsums after the v$pkgver tag exists.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+  BIN_DIR=target/release tests/smoke.sh
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/{tdpd,tdpctl,tdp-tray} -t "$pkgdir/usr/bin/"
+  install -Dm644 packaging/tdpd.service "$pkgdir/usr/lib/systemd/system/tdpd.service"
+  install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-tdp-manager.conf"
+  install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-tdp-manager/config.toml"
+  install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

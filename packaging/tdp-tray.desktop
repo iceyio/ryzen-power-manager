@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ryzen TDP Manager
+Comment=Switch AMD Ryzen power profiles
+Exec=tdp-tray
+Icon=power-profile-balanced-symbolic
+Terminal=false
+Categories=Settings;HardwareSettings;
+X-GNOME-Autostart-enabled=true
