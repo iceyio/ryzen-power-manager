@@ -36,17 +36,24 @@ enum View {
 
 impl View {
     fn fetch(socket: &std::path::Path) -> Self {
-        let call = |req| ipc::call(socket, &req).map_err(|e| e.to_string());
-        match (call(Request::Status { info: false }), call(Request::List)) {
-            (Ok(Response::Status(status)), Ok(Response::Profiles { profiles })) => Self::Running {
+        let status = match ipc::call(socket, &Request::Status { info: false }) {
+            Ok(Response::Status(s)) => s,
+            Ok(Response::Error { message }) => return Self::Unavailable(message),
+            Ok(_) => return Self::Unavailable("unexpected reply from daemon".into()),
+            Err(e) => return Self::Unavailable(e.to_string()),
+        };
+        Self::fetch_profiles(socket, status)
+    }
+
+    fn fetch_profiles(socket: &std::path::Path, status: Status) -> Self {
+        match ipc::call(socket, &Request::List) {
+            Ok(Response::Profiles { profiles }) => Self::Running {
                 status: Box::new(status),
                 profiles,
             },
-            (Err(e), _) | (_, Err(e)) => Self::Unavailable(e),
-            (Ok(Response::Error { message }), _) | (_, Ok(Response::Error { message })) => {
-                Self::Unavailable(message)
-            }
-            _ => Self::Unavailable("unexpected reply from daemon".into()),
+            Ok(Response::Error { message }) => Self::Unavailable(message),
+            Ok(_) => Self::Unavailable("unexpected reply from daemon".into()),
+            Err(e) => Self::Unavailable(e.to_string()),
         }
     }
 
@@ -78,17 +85,33 @@ struct TdpTray {
 impl TdpTray {
     /// Sends a request from a menu action, then refreshes the view.
     fn send(&mut self, req: Request) {
-        let error = match ipc::call(&self.socket, &req) {
-            Ok(Response::Error { message }) => Some(message),
-            Err(e) => Some(e.to_string()),
-            Ok(_) => None,
-        };
-        if let Some(e) = &error {
-            log::warn!("{req:?} failed: {e}");
+        match ipc::call(&self.socket, &req) {
+            Ok(Response::Status(status)) => {
+                self.error = None;
+                self.error_at = None;
+                self.view = View::fetch_profiles(&self.socket, status);
+            }
+            Ok(Response::Error { message }) => {
+                log::warn!("{req:?} failed: {message}");
+                self.error = Some(message);
+                self.error_at = Some(Instant::now());
+                self.view = View::fetch(&self.socket);
+            }
+            Ok(_) => {
+                let message = "unexpected reply from daemon".to_string();
+                log::warn!("{req:?} failed: {message}");
+                self.error = Some(message);
+                self.error_at = Some(Instant::now());
+                self.view = View::fetch(&self.socket);
+            }
+            Err(e) => {
+                let message = e.to_string();
+                log::warn!("{req:?} failed: {message}");
+                self.error = Some(message.clone());
+                self.error_at = Some(Instant::now());
+                self.view = View::Unavailable(message);
+            }
         }
-        self.error_at = error.is_some().then(Instant::now);
-        self.error = error;
-        self.view = View::fetch(&self.socket);
         self.action_seq.fetch_add(1, Ordering::AcqRel);
     }
 
