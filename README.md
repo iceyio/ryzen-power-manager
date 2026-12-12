@@ -81,7 +81,11 @@ that profile until `tdpctl auto`. The mode survives restarts
 shows the active profile, a radio list of profiles, an "Auto (AC/battery)"
 checkmark and Quit. If the daemon is not running, or you are not in the `tdp`
 group, it says so instead of failing. It needs a StatusNotifierItem host:
-KDE Plasma has one built in; GNOME needs the AppIndicator extension.
+KDE Plasma has one built in; GNOME needs the AppIndicator extension;
+Waybar and similar bars need their tray module enabled. Window managers and
+Wayland compositors that ignore XDG autostart (Sway, Hyprland, i3, MangoWC
+and others) need `tdp-tray` added to their own startup, for example
+`exec-once = tdp-tray` in Hyprland or `exec tdp-tray` in Sway.
 
 ## Configuration
 
