@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# End-to-end smoke test: runs tdpd unprivileged against tests/fake-ryzenadj in
+# a temp dir, drives it with tdpctl and checks the logged ryzenadj calls.
+#
+# Usage: cargo build && tests/smoke.sh   (BIN_DIR defaults to target/debug)
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+bin=${BIN_DIR:-$root/target/debug}
+work=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n $pid ]]; then
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+export FAKE_RYZENADJ_LOG=$work/ryzenadj.log
+touch "$FAKE_RYZENADJ_LOG"
+sock=$work/tdpd.sock
+mkdir -p "$work/power/AC"
+echo Mains >"$work/power/AC/type"
+echo 1 >"$work/power/AC/online"
+# CI machines are not mobile Ryzens, so force the U-class envelope.
+sed 's/^force = false/force = true/' "$root/packaging/config.toml" >"$work/config.toml"
+
+BALANCED="--stapm-limit=15000 --fast-limit=20000 --slow-limit=15000 --tctl-temp=90"
+SILENT="--stapm-limit=8000 --fast-limit=10000 --slow-limit=8000 --tctl-temp=80"
+TURBO="--stapm-limit=25000 --fast-limit=30000 --slow-limit=25000 --tctl-temp=90"
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- ryzenadj log ---" >&2
+  cat "$FAKE_RYZENADJ_LOG" >&2
+  exit 1
+}
+ctl() { "$bin/tdpctl" --socket "$sock" "$@"; }
+last_call() { tail -n1 "$FAKE_RYZENADJ_LOG"; }
+expect_last() { [[ $(last_call) == "$1" ]] || fail "expected '$1', got '$(last_call)'"; }
+# Waits up to 6 s for the last call to match (the daemon ticks every 2 s).
+wait_last() {
+  for _ in $(seq 60); do
+    [[ $(last_call) == "$1" ]] && return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for '$1'"
+}
+start_daemon() {
+  "$bin/tdpd" --foreground --config "$work/config.toml" --socket "$sock" \
+    --state-dir "$work/state" --ryzenadj "$root/tests/fake-ryzenadj" \
+    --power-supply-dir "$work/power" 2>>"$work/tdpd.log" &
+  pid=$!
+  for _ in $(seq 50); do
+    [[ -S $sock ]] && return 0
+    sleep 0.1
+  done
+  cat "$work/tdpd.log" >&2
+  fail "tdpd did not start"
+}
+stop_daemon() {
+  kill "$pid"
+  wait "$pid" 2>/dev/null || true
+  pid=
+}
+
+echo "== config check and detect work without the daemon"
+ctl check-config "$work/config.toml" >/dev/null || fail "check-config"
+sed 's/^stapm_w = 25/stapm_w = 40/' "$work/config.toml" >"$work/bad.toml"
+out=$(ctl check-config "$work/bad.toml" 2>&1) && fail "bad config accepted"
+grep -q "profile 'turbo': stapm_w" <<<"$out" || fail "error does not name profile/field: $out"
+ctl detect --config "$work/config.toml" >/dev/null || fail "detect"
+out=$(ctl status 2>&1) && fail "status without daemon succeeded"
+grep -q "daemon not running" <<<"$out" || fail "unclear error: $out"
+
+echo "== startup applies the AC profile"
+start_daemon
+expect_last "$BALANCED"
+
+echo "== set pins a profile"
+ctl set turbo >/dev/null
+expect_last "$TURBO"
+ctl --json status | grep -q '"mode": "manual"' || fail "mode not manual"
+ctl status | grep -q "STAPM LIMIT" || fail "status lacks live values"
+ctl list | grep -q '^\* turbo' || fail "list does not mark turbo"
+
+echo "== unknown profiles are rejected"
+calls=$(wc -l <"$FAKE_RYZENADJ_LOG")
+ctl set ludicrous 2>/dev/null && fail "unknown profile accepted"
+[[ $(wc -l <"$FAKE_RYZENADJ_LOG") == "$calls" ]] || fail "unknown profile applied"
+
+echo "== manual mode survives a restart"
+stop_daemon
+start_daemon
+expect_last "$TURBO"
+
+echo "== auto follows AC unplug and replug"
+ctl auto >/dev/null
+expect_last "$BALANCED"
+echo 0 >"$work/power/AC/online"
+wait_last "$SILENT"
+echo 1 >"$work/power/AC/online"
+wait_last "$BALANCED"
+
+echo "== invalid reload keeps the old config"
+cp "$work/config.toml" "$work/good.toml"
+cp "$work/bad.toml" "$work/config.toml"
+ctl reload 2>/dev/null && fail "bad reload accepted"
+cp "$work/good.toml" "$work/config.toml"
+ctl reload >/dev/null
+ctl reapply >/dev/null
+expect_last "$BALANCED"
+
+echo "== no SoC flags were ever sent"
+grep -q vrmsoc "$FAKE_RYZENADJ_LOG" && fail "SoC flags sent"
+
+echo "PASS ($(wc -l <"$FAKE_RYZENADJ_LOG") ryzenadj calls)"

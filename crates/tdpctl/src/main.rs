@@ -1,0 +1,181 @@
+//! tdpctl: command-line client for tdpd.
+
+mod output;
+
+use anyhow::bail;
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use tdp_core::config::Config;
+use tdp_core::envelope::Envelope;
+use tdp_core::ipc::{self, Request, Response};
+use tdp_core::validate::{effective_envelope, validate_for_cpu};
+
+#[derive(Parser)]
+#[command(version, about = "Control the ryzen-tdp-manager daemon")]
+struct Cli {
+    /// Daemon socket.
+    #[arg(long, global = true, default_value = tdp_core::DEFAULT_SOCKET_PATH)]
+    socket: PathBuf,
+    /// Print JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show mode, active profile and live values.
+    Status,
+    /// List the configured profiles.
+    List,
+    /// Pin a profile (manual mode) until `auto`.
+    Set { profile: String },
+    /// Switch profiles automatically on AC/battery.
+    Auto,
+    /// Apply the active profile again now.
+    Reapply,
+    /// Reload the daemon's config file.
+    Reload,
+    /// Show the CPU class and its envelope (no daemon needed).
+    Detect {
+        /// Config whose [envelope] overrides to include.
+        #[arg(long, default_value = tdp_core::DEFAULT_CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Validate a config file for this CPU (no daemon needed).
+    CheckConfig {
+        #[arg(default_value = tdp_core::DEFAULT_CONFIG_PATH)]
+        path: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let request = match cli.command {
+        Command::Status => Request::Status,
+        Command::List => Request::List,
+        Command::Set { profile } => Request::Set { profile },
+        Command::Auto => Request::Auto,
+        Command::Reapply => Request::Reapply,
+        Command::Reload => Request::Reload,
+        Command::Detect { config } => return detect(&config, cli.json),
+        Command::CheckConfig { path } => return check_config(&path, cli.json),
+    };
+    let show_info = matches!(request, Request::Status);
+    match ipc::call(&cli.socket, &request)? {
+        Response::Error { message } => bail!(message),
+        Response::Profiles { profiles } => {
+            if cli.json {
+                print_json(&profiles);
+            } else {
+                print!("{}", output::profiles(&profiles));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Response::Status(s) => {
+            if cli.json {
+                print_json(&s);
+            } else {
+                print!("{}", output::status(&s, show_info, output::now_unix()));
+            }
+            // A failed apply after a command the user just gave is an error.
+            match s.last_apply.and_then(|a| a.error) {
+                Some(e) if !show_info => {
+                    eprintln!("error: applying the profile failed: {e}");
+                    Ok(ExitCode::FAILURE)
+                }
+                _ => Ok(ExitCode::SUCCESS),
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DetectReport {
+    cpu: tdp_core::cpu::Cpu,
+    supported: bool,
+    envelope: Option<Envelope>,
+    /// Where envelope overrides came from, if any.
+    config: Option<String>,
+    note: Option<String>,
+}
+
+fn detect(config_path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> {
+    let cpu = tdp_core::cpu::detect()?;
+    let (cfg, config) = match Config::load(config_path) {
+        Ok(c) => (c, Some(config_path.display().to_string())),
+        Err(_) => (Config::builtin(), None),
+    };
+    let (envelope, note) = match effective_envelope(&cfg, cpu.class) {
+        Ok(e) => (Some(e), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let report = DetectReport {
+        supported: Envelope::for_class(cpu.class).is_some(),
+        cpu,
+        envelope,
+        config,
+        note,
+    };
+    if json {
+        print_json(&report);
+    } else {
+        print!("{}", output::detect(&report));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+struct CheckReport {
+    path: String,
+    ok: bool,
+    errors: Vec<String>,
+}
+
+fn check_config(path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> {
+    let cpu = tdp_core::cpu::detect()?;
+    let errors = match Config::load(path) {
+        Err(e) => vec![e.to_string()],
+        Ok(cfg) => match validate_for_cpu(&cfg, cpu.class) {
+            Ok(_) => vec![],
+            Err(errs) => errs.0.iter().map(ToString::to_string).collect(),
+        },
+    };
+    let report = CheckReport {
+        path: path.display().to_string(),
+        ok: errors.is_empty(),
+        errors,
+    };
+    if json {
+        print_json(&report);
+    } else if report.ok {
+        println!("{}: OK for {} [{}]", report.path, cpu.model, cpu.class);
+    } else {
+        eprintln!("{}: invalid", report.path);
+        for e in &report.errors {
+            eprintln!("  {e}");
+        }
+    }
+    Ok(if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn print_json<T: Serialize>(v: &T) {
+    println!("{}", serde_json::to_string_pretty(v).expect("serializable"));
+}

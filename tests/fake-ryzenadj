@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fake ryzenadj for tests. Appends each apply call's arguments to
+# $FAKE_RYZENADJ_LOG and prints a small power table for --info.
+if [ "$1" = "--info" ]; then
+  cat <<'EOF'
+CPU Family: Picasso
+|        Name         |   Value   |     Parameter      |
+|---------------------|-----------|--------------------|
+| STAPM LIMIT         |    15.000 | stapm-limit        |
+| STAPM VALUE         |     3.250 |                    |
+| PPT LIMIT FAST      |    20.000 | fast-limit         |
+| THM LIMIT CORE      |    90.000 | tctl-temp          |
+EOF
+  exit 0
+fi
+echo "$*" >>"${FAKE_RYZENADJ_LOG:?FAKE_RYZENADJ_LOG not set}"

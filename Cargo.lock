@@ -379,6 +379,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tdpctl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "tdp-core",
+]
+
+[[package]]
 name = "tdpd"
 version = "0.1.0"
 dependencies = [
