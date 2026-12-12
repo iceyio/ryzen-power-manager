@@ -271,9 +271,6 @@ target/debug/tdpctl --socket /tmp/tdp/tdpd.sock status
 
 `--dry-run` logs the `ryzenadj` commands instead of running them.
 
-The original Bash script this project replaces is kept in
-[`legacy/`](legacy/tdp-control.sh) for reference.
-
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
