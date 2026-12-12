@@ -31,4 +31,10 @@ check append 'GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"' 'GRUB_CMDLINE_LINUX
 check present 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed"' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed"'
 check single-quotes "GRUB_CMDLINE_LINUX_DEFAULT='quiet'" refused
 check missing '# no default line' refused
+check comment 'GRUB_CMDLINE_LINUX_DEFAULT="quiet" # note' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed" # note'
+check quoted-comment 'GRUB_CMDLINE_LINUX_DEFAULT="quiet" # keep "quiet"' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed" # keep "quiet"'
+check flag-in-comment 'GRUB_CMDLINE_LINUX_DEFAULT="quiet" # iomem=relaxed' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed" # iomem=relaxed'
+check trailing-space 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"  ' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed"  '
+check empty-comment 'GRUB_CMDLINE_LINUX_DEFAULT="" # empty' 'GRUB_CMDLINE_LINUX_DEFAULT="iomem=relaxed" # empty'
+check unclosed 'GRUB_CMDLINE_LINUX_DEFAULT="quiet' refused
 echo "PASS"

@@ -22,12 +22,12 @@ die() {
 # /etc/default/grub. Returns 1 if that line is missing or not double-quoted.
 add_iomem_param() {
   local file=$1
-  grep -q '^GRUB_CMDLINE_LINUX_DEFAULT="' "$file" || return 1
-  grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=".*iomem=relaxed' "$file" && return 0
+  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="[^"]*"' "$file" || return 1
+  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*[[:space:]])?iomem=relaxed([[:space:]][^"]*)?"' "$file" && return 0
   sed -i -E \
-    -e 's/^GRUB_CMDLINE_LINUX_DEFAULT=""$/GRUB_CMDLINE_LINUX_DEFAULT="iomem=relaxed"/' \
+    -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT=")(")/\1iomem=relaxed\2/' \
     -e 't' \
-    -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT=".*)"$/\1 iomem=relaxed"/' \
+    -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]+)"/\1 iomem=relaxed"/' \
     "$file"
 }
 
