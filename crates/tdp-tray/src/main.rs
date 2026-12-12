@@ -27,7 +27,7 @@ enum View {
         status: Box<Status>,
         profiles: Vec<ProfileSummary>,
     },
-    /// The daemon is unreachable or refused a request.
+    /// The daemon cannot be reached (not running, permission denied, ...).
     Unavailable(String),
 }
 
@@ -61,7 +61,7 @@ impl View {
                 };
                 format!("{} ({mode}{power})", status.active_profile)
             }
-            Self::Unavailable(_) => "Daemon not running".into(),
+            Self::Unavailable(_) => "Daemon unavailable".into(),
         }
     }
 }
@@ -69,6 +69,8 @@ impl View {
 struct TdpTray {
     socket: PathBuf,
     view: View,
+    /// Why the last menu action failed; cleared on the next poll.
+    error: Option<String>,
 }
 
 impl TdpTray {
@@ -79,11 +81,11 @@ impl TdpTray {
             Err(e) => Some(e.to_string()),
             Ok(_) => None,
         };
-        self.view = View::fetch(&self.socket);
-        if let Some(e) = error {
+        if let Some(e) = &error {
             log::warn!("{req:?} failed: {e}");
-            self.view = View::Unavailable(e);
         }
+        self.error = error;
+        self.view = View::fetch(&self.socket);
     }
 }
 
@@ -140,6 +142,9 @@ impl ksni::Tray for TdpTray {
             }
             View::Running { status, profiles } => (status, profiles),
         };
+        if let Some(e) = &self.error {
+            items.push(label(format!("Request failed: {e}")));
+        }
         if let Some(e) = status.last_apply.as_ref().and_then(|a| a.error.as_ref()) {
             items.push(label(format!("Last apply failed: {e}")));
         }
@@ -211,6 +216,7 @@ fn main() {
     let tray = TdpTray {
         view: View::fetch(&args.socket),
         socket: args.socket.clone(),
+        error: None,
     };
     let handle = match tray.spawn() {
         Ok(h) => h,
@@ -222,7 +228,11 @@ fn main() {
     loop {
         std::thread::sleep(POLL);
         let view = View::fetch(&args.socket);
-        if handle.update(|t| t.view = view).is_none() {
+        let updated = handle.update(|t| {
+            t.view = view;
+            t.error = None;
+        });
+        if updated.is_none() {
             break;
         }
     }
@@ -233,9 +243,8 @@ mod tests {
     use super::*;
     use tdp_core::cpu::CpuClass;
 
-    #[test]
-    fn summary_lines() {
-        let status = Status {
+    fn sample_status() -> Status {
+        Status {
             mode: Mode::Auto,
             active_profile: "silent".into(),
             on_ac: Some(false),
@@ -246,15 +255,45 @@ mod tests {
             info: None,
             apply_pending: false,
             info_error: None,
-        };
+        }
+    }
+
+    fn labels(tray: &TdpTray) -> Vec<String> {
+        ksni::Tray::menu(tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(s) => Some(s.label),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn summary_lines() {
         let v = View::Running {
-            status: Box::new(status),
+            status: Box::new(sample_status()),
             profiles: vec![],
         };
         assert_eq!(v.summary(), "silent (auto, battery)");
-        assert_eq!(
-            View::Unavailable("x".into()).summary(),
-            "Daemon not running"
+        let denied = View::Unavailable("permission denied on /run/x".into());
+        assert_eq!(denied.summary(), "Daemon unavailable");
+    }
+
+    #[test]
+    fn rejected_request_keeps_running_view_and_shows_error() {
+        let tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Running {
+                status: Box::new(sample_status()),
+                profiles: vec![],
+            },
+            error: Some("unknown profile 'eco'".into()),
+        };
+        let labels = labels(&tray);
+        assert_eq!(labels[0], "silent (auto, battery)");
+        assert!(
+            labels.contains(&"Request failed: unknown profile 'eco'".to_string()),
+            "{labels:?}"
         );
     }
 
