@@ -102,13 +102,18 @@ main() {
 
   local need_relogin=
   need_reboot=
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx tdp; then
+  case " $(id -nG "$USER") " in
+  *" tdp "*) ;;
+  *)
     sudo usermod -aG tdp "$USER"
     need_relogin=1
-  fi
+    ;;
+  esac
 
   say "Checking that ryzenadj can reach the SMU"
-  if sudo ryzenadj --info 2>&1 | grep -qi 'STAPM LIMIT'; then
+  local info
+  info=$(sudo ryzenadj --info 2>&1 || true)
+  if grep -qi 'STAPM LIMIT' <<<"$info"; then
     say "ryzenadj can read the power table."
   else
     smu_access_help
