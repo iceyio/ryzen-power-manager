@@ -56,6 +56,10 @@ pub struct Status {
     pub cpu_class: CpuClass,
     pub dry_run: bool,
     pub last_apply: Option<ApplyRecord>,
+    /// The active profile was requested too soon after the last apply and
+    /// will be applied on the daemon's next tick (within ~2 s).
+    #[serde(default)]
+    pub apply_pending: bool,
     pub info: Option<Info>,
     pub info_error: Option<String>,
 }
@@ -192,6 +196,7 @@ mod tests {
                 error: None,
             }),
             info: None,
+            apply_pending: false,
             info_error: Some("dry run".into()),
         });
         let mut buf = Vec::new();

@@ -38,6 +38,9 @@ pub fn status(s: &Status, with_info: bool, now: u64) -> String {
             a.profile, a.reason
         );
     }
+    if s.apply_pending {
+        let _ = writeln!(o, "Pending:    {} applies within 2 s", s.active_profile);
+    }
     if s.dry_run {
         let _ = writeln!(o, "Dry run:    yes, ryzenadj is not being run");
     }
@@ -129,6 +132,7 @@ mod tests {
                 family: Some("Picasso".into()),
                 values: [("STAPM LIMIT".to_string(), 8.0)].into(),
             }),
+            apply_pending: false,
             info_error: None,
         }
     }

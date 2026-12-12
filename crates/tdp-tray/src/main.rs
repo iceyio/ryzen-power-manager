@@ -244,6 +244,7 @@ mod tests {
             dry_run: false,
             last_apply: None,
             info: None,
+            apply_pending: false,
             info_error: None,
         };
         let v = View::Running {
