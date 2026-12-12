@@ -185,6 +185,8 @@ impl Daemon {
             error: result.err().map(|e| e.to_string()),
         });
         self.last_apply_at = Some(now);
+        // Live values read before this apply are out of date.
+        self.info_cache = None;
     }
 
     fn status(&mut self, with_info: bool, now: Instant) -> Status {
@@ -448,6 +450,16 @@ mod tests {
         assert_eq!(calls(), 1, "cached for 5 s");
         d.handle(Request::Status { info: true }, t0 + Duration::from_secs(5));
         assert_eq!(calls(), 2, "refreshed after 5 s");
+
+        let t = t0 + Duration::from_secs(6);
+        d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            t,
+        );
+        d.handle(Request::Status { info: true }, t);
+        assert_eq!(calls(), 3, "an apply invalidates the cache");
     }
 
     #[test]
