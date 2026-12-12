@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fake ryzenadj for tests. Appends each apply call's arguments to
-# $FAKE_RYZENADJ_LOG and prints a small power table for --info.
+# $FAKE_RYZENADJ_LOG and prints a small power table for --info. Applies fail
+# while the file $FAKE_RYZENADJ_LOG.fail exists.
 if [ "$1" = "--info" ]; then
   cat <<'EOF'
 CPU Family: Picasso
@@ -14,3 +15,7 @@ EOF
   exit 0
 fi
 echo "$*" >>"${FAKE_RYZENADJ_LOG:?FAKE_RYZENADJ_LOG not set}"
+if [ -e "$FAKE_RYZENADJ_LOG.fail" ]; then
+  echo "Failed to set stapm_limit" >&2
+  exit 1
+fi

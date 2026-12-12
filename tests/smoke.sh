@@ -118,6 +118,19 @@ ctl reload >/dev/null
 ctl reapply >/dev/null
 wait_last "$BALANCED"
 
+echo "== a failed apply makes tdpctl exit non-zero"
+# A set within 2 s of the last apply is deferred and reports success. Wait
+# until no apply is pending, then past the 2 s gap, so the set runs at once.
+for _ in $(seq 50); do
+  ctl --json status | grep -q '"apply_pending": false' && break
+  sleep 0.1
+done
+sleep 2.1
+touch "$FAKE_RYZENADJ_LOG.fail"
+out=$(ctl set turbo 2>&1) && fail "failed apply reported success"
+grep -q "applying the profile failed" <<<"$out" || fail "unclear error: $out"
+rm "$FAKE_RYZENADJ_LOG.fail"
+
 echo "== no SoC flags were ever sent"
 grep -q vrmsoc "$FAKE_RYZENADJ_LOG" && fail "SoC flags sent"
 
