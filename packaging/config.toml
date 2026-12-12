@@ -1,0 +1,81 @@
+# ryzen-tdp-manager configuration
+#
+# Installed at /etc/ryzen-tdp-manager/config.toml. Edit it as root, then run
+# `tdpctl check-config` and `tdpctl reload`.
+#
+# Every profile is validated against the envelope for your CPU class
+# (see `tdpctl detect`). Watts and amps are whole numbers.
+
+[daemon]
+# Seconds between periodic reapplies. Some firmware silently resets the
+# limits, so the daemon reapplies them. Minimum 30: very frequent reapplies
+# have been reported to cause crashes.
+reapply_interval_secs = 60
+# Profiles used in auto mode.
+ac_profile = "balanced"
+battery_profile = "silent"
+# "auto" follows AC/battery. "manual" pins ac_profile until `tdpctl set` or
+# `tdpctl auto` is used. Only applies when no saved state exists yet.
+default_mode = "auto"
+
+[advanced]
+# Allow the per-profile soc_current_a / soc_max_current_a limits for the SoC
+# rail. Leave this off unless you know your board's SoC rail limits.
+allow_soc_limits = false
+# Run on desktop or unrecognised CPUs. They get the U-class envelope unless
+# you override it in [envelope]. Use at your own risk.
+force = false
+
+# Optional: override the envelope for your CPU class. The built-in envelopes
+# are conservative project defaults, NOT AMD specifications.
+# [envelope]
+# stapm_min_w = 6
+# stapm_max_w = 25
+# fast_max_w = 30
+# temp_min_c = 60
+# temp_max_c = 95
+# current_max_a = 70
+# soc_current_max_a = 20
+
+# The profiles below target U-class (15 W) chips such as the Ryzen 5 3500U.
+#
+#   stapm_w  sustained power (STAPM)
+#   slow_w   slow PPT, the averaged limit
+#   fast_w   fast PPT, the short burst limit
+#   temp_c   temperature target (Tctl)
+#
+# Each profile must satisfy stapm_w <= slow_w <= fast_w.
+#
+# Optional, off unless set:
+#   vrm_current_a      VDD (CPU core) TDC limit, amps
+#   vrm_max_current_a  VDD (CPU core) EDC limit, amps
+#   soc_current_a      SoC rail TDC limit, amps (needs allow_soc_limits)
+#   soc_max_current_a  SoC rail EDC limit, amps (needs allow_soc_limits)
+
+# Below stock: quieter and cooler, longer battery life.
+[profiles.silent]
+stapm_w = 8
+slow_w = 8
+fast_w = 10
+temp_c = 80
+
+# Stock-like for a 15 W U-class chip.
+[profiles.balanced]
+stapm_w = 15
+slow_w = 15
+fast_w = 20
+temp_c = 90
+
+# Above stock. Needs decent cooling.
+[profiles.performance]
+stapm_w = 20
+slow_w = 22
+fast_w = 25
+temp_c = 90
+
+# Well above stock. Watch your temperatures.
+[profiles.turbo]
+stapm_w = 25
+slow_w = 25
+fast_w = 30
+temp_c = 90
