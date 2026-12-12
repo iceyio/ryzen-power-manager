@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
+### Added
+
+- `install.sh`: installs the release package with pacman, adds you to the
+  `tdp` group, checks SMU access (offering to add `iomem=relaxed` to GRUB)
+  and starts `tdpd`. It keeps a config left by a manual install.
+- Release workflow: each `v*` tag builds the Arch package and attaches it and
+  `install.sh` to a GitHub release.
+
 ## [0.1.0] - 2026-12-12
 
 First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
@@ -38,5 +48,6 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.1
 [0.1.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.0
