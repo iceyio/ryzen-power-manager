@@ -16,6 +16,9 @@ use tdp_core::validate::validate_for_cpu;
 
 /// A suspended-time jump at least this large counts as a resume.
 const RESUME_THRESHOLD: Duration = Duration::from_secs(1);
+/// Some firmware resets the limits a few seconds after resume, so the profile
+/// is applied again this long after the immediate post-resume apply.
+const RESUME_FOLLOWUP: Duration = Duration::from_secs(10);
 /// `ryzenadj --info` results are reused for this long, so clients cannot make
 /// the daemon run ryzenadj as root on every request.
 const INFO_CACHE: Duration = Duration::from_secs(5);
@@ -32,6 +35,7 @@ pub struct Daemon {
     resume: ResumeDetector,
     last_apply: Option<ApplyRecord>,
     last_apply_at: Option<Instant>,
+    resume_followup_at: Option<Instant>,
     info_cache: Option<(Instant, Result<Info, String>)>,
 }
 
@@ -61,6 +65,7 @@ impl Daemon {
             resume: ResumeDetector::new(RESUME_THRESHOLD),
             last_apply: None,
             last_apply_at: None,
+            resume_followup_at: None,
             info_cache: None,
         })
     }
@@ -72,7 +77,8 @@ impl Daemon {
         self.apply("startup", now);
     }
 
-    /// One event-loop tick: reapply on resume, AC change or interval.
+    /// One event-loop tick: reapply on resume (and again shortly after), AC
+    /// change or interval.
     pub fn tick(&mut self, now: Instant, on_ac: Option<bool>, suspended: Duration) {
         let resumed = self.resume.observe(suspended);
         let ac_changed = on_ac != self.on_ac;
@@ -81,10 +87,15 @@ impl Daemon {
         let due = self
             .last_apply_at
             .is_none_or(|t| now.duration_since(t) >= interval);
+        let followup_due = self.resume_followup_at.is_some_and(|t| now >= t);
         let reason = if resumed {
+            self.resume_followup_at = Some(now + RESUME_FOLLOWUP);
             "resume"
         } else if ac_changed {
             "ac change"
+        } else if followup_due {
+            self.resume_followup_at = None;
+            "resume follow-up"
         } else if due {
             "periodic"
         } else {
@@ -369,12 +380,47 @@ mod tests {
                 Duration::from_secs(300),
             )
         };
-        let (t, ac, sus) = at(60);
+        let (t, ac, sus) = at(16);
+        d.tick(t, ac, sus);
+        assert_eq!(env.mock.take(), [SILENT], "resume follow-up");
+
+        let (t, ac, sus) = at(70);
         d.tick(t, ac, sus);
         assert!(env.mock.take().is_empty(), "54 s since last apply");
-        let (t, ac, sus) = at(66);
+        let (t, ac, sus) = at(76);
         d.tick(t, ac, sus);
         assert_eq!(env.mock.take(), [SILENT], "periodic");
+    }
+
+    #[test]
+    fn resume_follow_up_fires_once_and_is_rescheduled_by_new_resumes() {
+        let env = Env::new("followup");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), S0);
+        env.mock.take();
+        let tick = |d: &mut Daemon, secs: u64, suspended: u64| {
+            d.tick(
+                t0 + Duration::from_secs(secs),
+                Some(true),
+                Duration::from_secs(suspended),
+            );
+            d.last_apply.as_ref().map(|a| a.reason.clone())
+        };
+
+        assert_eq!(tick(&mut d, 2, 100).as_deref(), Some("resume"));
+        env.mock.take();
+        tick(&mut d, 8, 100);
+        assert!(env.mock.take().is_empty(), "6 s after resume: not yet");
+        // A second resume before the follow-up pushes it back.
+        assert_eq!(tick(&mut d, 10, 200).as_deref(), Some("resume"));
+        env.mock.take();
+        tick(&mut d, 14, 200);
+        assert!(env.mock.take().is_empty(), "4 s after second resume");
+        assert_eq!(tick(&mut d, 20, 200).as_deref(), Some("resume follow-up"));
+        assert_eq!(env.mock.take(), [BALANCED]);
+        tick(&mut d, 30, 200);
+        assert!(env.mock.take().is_empty(), "follow-up fires only once");
     }
 
     #[test]
