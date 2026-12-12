@@ -6,44 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- AC detection also counts USB-C chargers (`USB` supplies), ignores
-  peripheral supplies, and falls back to the battery status when no charger
-  entry exists.
-- `status` includes live `ryzenadj --info` values only when asked
-  (`tdpctl status` asks, the tray does not), and the daemon caches them for
-  5 s.
-- `ryzenadj` calls are killed after 10 s instead of blocking the daemon.
-- The daemon reapplies the profile once more 10 s after a resume, for firmware
-  that resets the limits shortly after waking.
-- Client commands run `ryzenadj` at most once every 2 s; quicker ones are
-  applied on the next tick and reported as pending.
-- Each socket client is served on its own thread, so a stalled client cannot
-  block the others.
-- Successful periodic reapplies are logged at debug level.
-- The tray says "Daemon unavailable" instead of "Daemon not running" and shows
-  rejected requests as an error line.
-
-### Fixed
-
-- `tdpctl status` no longer shows live values from before the last apply.
-
-## [0.1.0]
+## [0.1.0] - 2026-12-12
 
 First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 
 ### Added
 
 - `tdpd` daemon: applies named profiles from a root-owned config and
-  reapplies them on AC changes, resume and a configurable interval
-  (default 60 s, minimum 30 s). Auto (AC/battery) and manual modes, persisted
-  across restarts.
+  reapplies them on AC changes (barrel and USB-C chargers), on resume and
+  again 10 s later, and on a configurable interval (default 60 s, minimum
+  30 s). Auto (AC/battery) and manual modes, persisted across restarts.
 - `tdpctl` CLI: `status`, `list`, `set`, `auto`, `reapply`, `reload`,
   `detect`, `check-config`, with `--json` output.
 - `tdp-tray` StatusNotifierItem tray.
 - CPU class detection (U, H/HS, HX, including "Ryzen AI" names) with
   per-class envelopes; desktop and unknown CPUs refused unless forced.
+- Safety limits: `ryzenadj` calls time out after 10 s, client commands run it
+  at most once every 2 s, and live `--info` values are opt-in and cached for
+  5 s.
 - Packaging: systemd unit, sysusers group `tdp`, XDG autostart entry, PKGBUILD.
 
 ### Fixed (compared with the legacy script)
