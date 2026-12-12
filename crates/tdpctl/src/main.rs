@@ -89,7 +89,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if cli.json {
                 print_json(&s);
             } else {
-                print!("{}", output::status(&s, show_info, output::now_unix()));
+                print!("{}", output::status(&s, show_info, tdp_core::now_unix()));
             }
             // A failed apply after a command the user just gave is an error.
             // While an apply is pending, last_apply is the previous one.

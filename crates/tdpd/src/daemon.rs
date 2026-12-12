@@ -4,7 +4,7 @@
 use crate::state;
 use anyhow::Context;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tdp_core::backend::Backend;
 use tdp_core::config::Config;
 use tdp_core::cpu::Cpu;
@@ -209,9 +209,7 @@ impl Daemon {
         self.last_apply = Some(ApplyRecord {
             profile: name,
             reason: reason.to_string(),
-            at_unix: SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
+            at_unix: tdp_core::now_unix(),
             error: result.err().map(|e| e.to_string()),
         });
         self.last_apply_at = Some(now);
