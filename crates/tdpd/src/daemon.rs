@@ -1,0 +1,492 @@
+//! Daemon state and policy: what to apply, when, and request handling.
+//! Inputs (time, AC state, suspended time) are passed in so tests can drive it.
+
+use crate::state;
+use anyhow::Context;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+use tdp_core::backend::Backend;
+use tdp_core::config::Config;
+use tdp_core::cpu::Cpu;
+use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
+use tdp_core::mode::ModeState;
+use tdp_core::resume::ResumeDetector;
+use tdp_core::ryzenadj::build_args;
+use tdp_core::validate::validate_for_cpu;
+
+/// A suspended-time jump at least this large counts as a resume.
+const RESUME_THRESHOLD: Duration = Duration::from_secs(1);
+
+pub struct Daemon {
+    config_path: PathBuf,
+    state_path: PathBuf,
+    cfg: Config,
+    cpu: Cpu,
+    state: ModeState,
+    backend: Box<dyn Backend>,
+    dry_run: bool,
+    on_ac: Option<bool>,
+    resume: ResumeDetector,
+    last_apply: Option<ApplyRecord>,
+    last_apply_at: Option<Instant>,
+}
+
+impl Daemon {
+    /// Loads and validates the config and loads saved state. Applies nothing.
+    pub fn new(
+        config_path: PathBuf,
+        state_path: PathBuf,
+        cpu: Cpu,
+        backend: Box<dyn Backend>,
+        dry_run: bool,
+    ) -> anyhow::Result<Self> {
+        let cfg = load_config(&config_path, &cpu)?;
+        let mut st = state::load(&state_path).unwrap_or_else(|| ModeState::initial(&cfg.daemon));
+        if st.reconcile(&cfg) {
+            log::warn!("saved profile no longer exists; switching to auto mode");
+        }
+        Ok(Self {
+            config_path,
+            state_path,
+            cfg,
+            cpu,
+            state: st,
+            backend,
+            dry_run,
+            on_ac: None,
+            resume: ResumeDetector::new(RESUME_THRESHOLD),
+            last_apply: None,
+            last_apply_at: None,
+        })
+    }
+
+    /// Records the first observations and applies the starting profile.
+    pub fn start(&mut self, now: Instant, on_ac: Option<bool>, suspended: Duration) {
+        self.on_ac = on_ac;
+        self.resume.observe(suspended);
+        self.apply("startup", now);
+    }
+
+    /// One event-loop tick: reapply on resume, AC change or interval.
+    pub fn tick(&mut self, now: Instant, on_ac: Option<bool>, suspended: Duration) {
+        let resumed = self.resume.observe(suspended);
+        let ac_changed = on_ac != self.on_ac;
+        self.on_ac = on_ac;
+        let interval = Duration::from_secs(self.cfg.daemon.reapply_interval_secs);
+        let due = self
+            .last_apply_at
+            .is_none_or(|t| now.duration_since(t) >= interval);
+        let reason = if resumed {
+            "resume"
+        } else if ac_changed {
+            "ac change"
+        } else if due {
+            "periodic"
+        } else {
+            return;
+        };
+        self.apply(reason, now);
+    }
+
+    pub fn handle(&mut self, req: Request, now: Instant) -> Response {
+        match req {
+            Request::Status => Response::Status(self.status()),
+            Request::List => Response::Profiles {
+                profiles: self.profiles(),
+            },
+            Request::Set { profile } => {
+                if !self.cfg.profiles.contains_key(&profile) {
+                    let names: Vec<&str> = self.cfg.profiles.keys().map(String::as_str).collect();
+                    return error(format!(
+                        "unknown profile '{profile}'; available: {}",
+                        names.join(", ")
+                    ));
+                }
+                self.set_state(ModeState::manual(profile));
+                self.apply("manual", now);
+                Response::Status(self.status())
+            }
+            Request::Auto => {
+                self.set_state(ModeState::auto());
+                self.apply("auto", now);
+                Response::Status(self.status())
+            }
+            Request::Reapply => {
+                self.apply("requested", now);
+                Response::Status(self.status())
+            }
+            Request::Reload => match load_config(&self.config_path, &self.cpu) {
+                Ok(cfg) => {
+                    self.cfg = cfg;
+                    let mut st = self.state.clone();
+                    if st.reconcile(&self.cfg) {
+                        log::warn!("pinned profile was removed; switching to auto mode");
+                    }
+                    self.set_state(st);
+                    log::info!("config reloaded");
+                    self.apply("reload", now);
+                    Response::Status(self.status())
+                }
+                Err(e) => {
+                    log::warn!("reload rejected, keeping current config: {e:#}");
+                    error(format!("reload rejected, keeping current config:\n{e:#}"))
+                }
+            },
+        }
+    }
+
+    fn set_state(&mut self, st: ModeState) {
+        if st != self.state {
+            self.state = st;
+            if let Err(e) = state::save(&self.state_path, &self.state) {
+                log::warn!("cannot save {}: {e}", self.state_path.display());
+            }
+        }
+    }
+
+    fn target(&self) -> &str {
+        self.state.target(&self.cfg.daemon, self.on_ac)
+    }
+
+    fn apply(&mut self, reason: &str, now: Instant) {
+        let name = self.target().to_string();
+        // Validation guarantees the target profile exists.
+        let args = build_args(
+            &self.cfg.profiles[&name],
+            self.cfg.advanced.allow_soc_limits,
+        );
+        let result = self.backend.apply(&args);
+        match &result {
+            Ok(()) => log::info!("applied '{name}' ({reason})"),
+            Err(e) => log::error!("applying '{name}' ({reason}) failed: {e}"),
+        }
+        self.last_apply = Some(ApplyRecord {
+            profile: name,
+            reason: reason.to_string(),
+            at_unix: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            error: result.err().map(|e| e.to_string()),
+        });
+        self.last_apply_at = Some(now);
+    }
+
+    fn status(&mut self) -> Status {
+        let (info, info_error) = match self.backend.info() {
+            Ok(i) => (Some(i), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        Status {
+            mode: self.state.mode,
+            active_profile: self.target().to_string(),
+            on_ac: self.on_ac,
+            cpu_model: self.cpu.model.clone(),
+            cpu_class: self.cpu.class,
+            dry_run: self.dry_run,
+            last_apply: self.last_apply.clone(),
+            info,
+            info_error,
+        }
+    }
+
+    fn profiles(&self) -> Vec<ProfileSummary> {
+        let active = self.target();
+        self.cfg
+            .profiles
+            .iter()
+            .map(|(name, p)| ProfileSummary {
+                name: name.clone(),
+                stapm_w: p.stapm_w,
+                slow_w: p.slow_w,
+                fast_w: p.fast_w,
+                temp_c: p.temp_c,
+                active: name == active,
+            })
+            .collect()
+    }
+}
+
+fn error(message: String) -> Response {
+    Response::Error { message }
+}
+
+fn load_config(path: &std::path::Path, cpu: &Cpu) -> anyhow::Result<Config> {
+    let cfg = Config::load(path)?;
+    validate_for_cpu(&cfg, cpu.class)
+        .with_context(|| format!("invalid config {}", path.display()))?;
+    Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tdp_core::backend::BackendError;
+    use tdp_core::config::DEFAULT_CONFIG_TOML;
+    use tdp_core::cpu::CpuClass;
+    use tdp_core::mode::Mode;
+    use tdp_core::ryzenadj::Info;
+
+    #[derive(Clone, Default)]
+    struct Mock {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        fail: bool,
+    }
+
+    impl Backend for Mock {
+        fn apply(&mut self, args: &[String]) -> Result<(), BackendError> {
+            self.calls.lock().unwrap().push(args.to_vec());
+            if self.fail {
+                return Err(BackendError::Failed {
+                    status: "exit status: 1".into(),
+                    stderr: "boom".into(),
+                });
+            }
+            Ok(())
+        }
+        fn info(&mut self) -> Result<Info, BackendError> {
+            Err(BackendError::InfoUnavailable("mock".into()))
+        }
+    }
+
+    impl Mock {
+        fn take(&self) -> Vec<String> {
+            let mut c = self.calls.lock().unwrap();
+            let stapm: Vec<String> = c.iter().map(|a| a[0].clone()).collect();
+            c.clear();
+            stapm
+        }
+    }
+
+    struct Env {
+        dir: PathBuf,
+        mock: Mock,
+    }
+
+    impl Env {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("tdpd-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.toml"), DEFAULT_CONFIG_TOML).unwrap();
+            Self {
+                dir,
+                mock: Mock::default(),
+            }
+        }
+
+        fn daemon(&self) -> anyhow::Result<Daemon> {
+            Daemon::new(
+                self.dir.join("config.toml"),
+                self.dir.join("state.json"),
+                Cpu {
+                    model: "AMD Ryzen 5 3500U".into(),
+                    class: CpuClass::U,
+                },
+                Box::new(self.mock.clone()),
+                false,
+            )
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const BALANCED: &str = "--stapm-limit=15000";
+    const SILENT: &str = "--stapm-limit=8000";
+    const TURBO: &str = "--stapm-limit=25000";
+    const S0: Duration = Duration::from_secs(0);
+
+    fn status(r: Response) -> Status {
+        match r {
+            Response::Status(s) => s,
+            other => panic!("expected status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn startup_applies_power_source_profile() {
+        let env = Env::new("startup");
+        let mut d = env.daemon().unwrap();
+        d.start(Instant::now(), Some(false), S0);
+        assert_eq!(env.mock.take(), [SILENT]);
+        let s = status(d.handle(Request::Status, Instant::now()));
+        assert_eq!(s.active_profile, "silent");
+        assert_eq!(s.last_apply.unwrap().reason, "startup");
+        assert!(s.info_error.unwrap().contains("mock"));
+    }
+
+    #[test]
+    fn reapplies_on_ac_change_resume_and_interval() {
+        let env = Env::new("events");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), S0);
+        env.mock.take();
+
+        d.tick(t0 + Duration::from_secs(2), Some(true), S0);
+        assert!(env.mock.take().is_empty(), "nothing changed");
+
+        d.tick(t0 + Duration::from_secs(4), Some(false), S0);
+        assert_eq!(env.mock.take(), [SILENT], "unplugged");
+
+        d.tick(
+            t0 + Duration::from_secs(6),
+            Some(false),
+            Duration::from_secs(300),
+        );
+        assert_eq!(env.mock.take(), [SILENT], "resumed");
+
+        d.tick(
+            t0 + Duration::from_secs(60),
+            Some(false),
+            Duration::from_secs(300),
+        );
+        assert!(env.mock.take().is_empty(), "54 s since last apply");
+        d.tick(
+            t0 + Duration::from_secs(66),
+            Some(false),
+            Duration::from_secs(300),
+        );
+        assert_eq!(env.mock.take(), [SILENT], "periodic");
+    }
+
+    #[test]
+    fn manual_pin_survives_power_changes_and_restart() {
+        let env = Env::new("manual");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), S0);
+        let s = status(d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            t0,
+        ));
+        assert_eq!((s.mode, s.active_profile.as_str()), (Mode::Manual, "turbo"));
+        d.tick(t0 + Duration::from_secs(2), Some(false), S0);
+        assert_eq!(env.mock.take(), [BALANCED, TURBO, TURBO]);
+
+        let mut d = env.daemon().unwrap();
+        d.start(t0, Some(false), S0);
+        assert_eq!(env.mock.take(), [TURBO], "state.json restored");
+
+        let s = status(d.handle(Request::Auto, t0));
+        assert_eq!((s.mode, s.active_profile.as_str()), (Mode::Auto, "silent"));
+        assert_eq!(env.mock.take(), [SILENT]);
+    }
+
+    #[test]
+    fn rejects_unknown_profile_without_applying() {
+        let env = Env::new("unknown");
+        let mut d = env.daemon().unwrap();
+        d.start(Instant::now(), Some(true), S0);
+        env.mock.take();
+        let r = d.handle(
+            Request::Set {
+                profile: "ludicrous".into(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            matches!(r, Response::Error { message } if message.contains("available: balanced"))
+        );
+        assert!(env.mock.take().is_empty());
+    }
+
+    #[test]
+    fn reload_keeps_old_config_when_invalid() {
+        let env = Env::new("reload");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), S0);
+        d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            t0,
+        );
+        env.mock.take();
+
+        let path = env.dir.join("config.toml");
+        std::fs::write(
+            &path,
+            DEFAULT_CONFIG_TOML.replace("stapm_w = 25", "stapm_w = 40"),
+        )
+        .unwrap();
+        let r = d.handle(Request::Reload, t0);
+        assert!(
+            matches!(&r, Response::Error { message } if message.contains("profile 'turbo': stapm_w")),
+            "{r:?}"
+        );
+        assert!(env.mock.take().is_empty());
+
+        // Valid reload that removes the pinned profile falls back to auto.
+        let without_turbo = DEFAULT_CONFIG_TOML
+            .split("[profiles.turbo]")
+            .next()
+            .unwrap();
+        std::fs::write(&path, without_turbo).unwrap();
+        let s = status(d.handle(Request::Reload, t0));
+        assert_eq!(
+            (s.mode, s.active_profile.as_str()),
+            (Mode::Auto, "balanced")
+        );
+        assert_eq!(env.mock.take(), [BALANCED]);
+    }
+
+    #[test]
+    fn records_apply_failures() {
+        let mut env = Env::new("fail");
+        env.mock.fail = true;
+        let mut d = env.daemon().unwrap();
+        d.start(Instant::now(), Some(true), S0);
+        let s = status(d.handle(Request::Status, Instant::now()));
+        assert!(s.last_apply.unwrap().error.unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn refuses_invalid_config_and_unsupported_cpu() {
+        let env = Env::new("invalid");
+        std::fs::write(
+            env.dir.join("config.toml"),
+            DEFAULT_CONFIG_TOML.replace("temp_c = 80", "temp_c = 99"),
+        )
+        .unwrap();
+        let err = format!("{:#}", env.daemon().err().unwrap());
+        assert!(err.contains("profile 'silent': temp_c"), "{err}");
+
+        std::fs::write(env.dir.join("config.toml"), DEFAULT_CONFIG_TOML).unwrap();
+        let desktop = Daemon::new(
+            env.dir.join("config.toml"),
+            env.dir.join("state.json"),
+            Cpu {
+                model: "AMD Ryzen 7 5800X".into(),
+                class: CpuClass::Desktop,
+            },
+            Box::new(Mock::default()),
+            false,
+        );
+        assert!(format!("{:#}", desktop.err().unwrap()).contains("force = true"));
+    }
+
+    #[test]
+    fn list_marks_active_profile() {
+        let env = Env::new("list");
+        let mut d = env.daemon().unwrap();
+        d.start(Instant::now(), Some(true), S0);
+        let Response::Profiles { profiles } = d.handle(Request::List, Instant::now()) else {
+            panic!("expected profiles");
+        };
+        let active: Vec<&str> = profiles
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(active, ["balanced"]);
+        assert_eq!(profiles.len(), 4);
+    }
+}
