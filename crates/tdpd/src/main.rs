@@ -65,9 +65,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let backend: Box<dyn Backend> = if args.dry_run {
         Box::new(DryRun)
     } else {
-        Box::new(Ryzenadj {
-            path: args.ryzenadj.clone(),
-        })
+        Box::new(Ryzenadj::new(&args.ryzenadj))
     };
     let mut daemon = Daemon::new(
         args.config,
