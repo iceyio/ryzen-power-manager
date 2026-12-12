@@ -6,12 +6,15 @@ use std::io::{self, BufReader};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 use tdp_core::ipc::{Request, Response, read_message, write_message};
 
 pub const SOCKET_GROUP: &str = "tdp";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CLIENTS: usize = 16;
 
 pub type Job = (Request, Sender<Response>);
 
@@ -59,19 +62,50 @@ fn group_id(name: &str) -> Option<u32> {
     (!grp.is_null()).then(|| unsafe { (*grp).gr_gid })
 }
 
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<ClientSlot> {
+    let mut cur = active.load(Ordering::Acquire);
+    while cur < max {
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ClientSlot(Arc::clone(active))),
+            Err(next) => cur = next,
+        }
+    }
+    None
+}
+
 /// Accepts connections on a background thread and serves each on its own
 /// thread, so a slow client cannot block the others.
 pub fn spawn(listener: UnixListener, jobs: Sender<Job>) {
+    spawn_with_limit(listener, jobs, MAX_CLIENTS);
+}
+
+fn spawn_with_limit(listener: UnixListener, jobs: Sender<Job>, max_clients: usize) {
+    let active = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
                 Ok(s) => {
+                    let Some(slot) = try_acquire(&active, max_clients) else {
+                        log::warn!("too many concurrent clients; dropping connection");
+                        continue;
+                    };
                     let jobs = jobs.clone();
-                    std::thread::spawn(move || {
+                    if let Err(e) = std::thread::Builder::new().spawn(move || {
+                        let _slot = slot;
                         if let Err(e) = serve(s, &jobs) {
                             log::debug!("client error: {e}");
                         }
-                    });
+                    }) {
+                        log::warn!("cannot spawn client thread: {e}");
+                    }
                 }
                 Err(e) => log::warn!("accept failed: {e}"),
             }
@@ -145,6 +179,48 @@ mod tests {
         let file = dir.join("not-a-socket");
         std::fs::write(&file, "x").unwrap();
         assert!(bind(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn drops_connections_above_limit() {
+        let dir = std::env::temp_dir().join(format!("tdpd-sock-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tdpd.sock");
+        let listener = bind(&path).unwrap();
+
+        let (tx, rx) = mpsc::channel::<Job>();
+        spawn_with_limit(listener, tx, 1);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut first = true;
+            for (req, reply) in rx {
+                if first {
+                    first = false;
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                }
+                let _ = reply.send(Response::Error {
+                    message: format!("{req:?}"),
+                });
+            }
+        });
+
+        let path1 = path.clone();
+        let client1 = std::thread::spawn(move || call(&path1, &Request::List));
+        entered_rx.recv().unwrap();
+
+        let start = std::time::Instant::now();
+        assert!(call(&path, &Request::List).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        release_tx.send(()).unwrap();
+        assert!(client1.join().unwrap().is_ok());
+
+        // Once the slot is freed, new connections succeed again.
+        assert!(call(&path, &Request::List).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
