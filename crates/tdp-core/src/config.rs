@@ -92,10 +92,6 @@ impl Config {
     pub fn builtin() -> Self {
         Self::parse(DEFAULT_CONFIG_TOML).expect("shipped config.toml must parse")
     }
-
-    pub fn to_toml(&self) -> String {
-        toml::to_string(self).expect("config always serializes")
-    }
 }
 
 #[cfg(test)]
@@ -119,7 +115,7 @@ mod tests {
         let mut c = Config::builtin();
         c.envelope.stapm_max_w = Some(28);
         c.profiles.get_mut("turbo").unwrap().vrm_current_a = Some(60);
-        let again = Config::parse(&c.to_toml()).unwrap();
+        let again = Config::parse(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(again, c);
     }
 
