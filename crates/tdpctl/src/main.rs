@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tdp_core::config::Config;
+use tdp_core::config::{Config, ConfigError};
 use tdp_core::envelope::Envelope;
 use tdp_core::ipc::{self, Request, Response};
 use tdp_core::validate::{effective_envelope, validate_for_cpu};
@@ -41,9 +41,9 @@ enum Command {
     Reload,
     /// Show the CPU class and its envelope (no daemon needed).
     Detect {
-        /// Config whose [envelope] overrides to include.
-        #[arg(long, default_value = tdp_core::DEFAULT_CONFIG_PATH)]
-        config: PathBuf,
+        /// Config whose [envelope] overrides to include [default: /etc/ryzen-tdp-manager/config.toml].
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
     /// Validate a config file for this CPU (no daemon needed).
     CheckConfig {
@@ -71,7 +71,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Auto => Request::Auto,
         Command::Reapply => Request::Reapply,
         Command::Reload => Request::Reload,
-        Command::Detect { config } => return detect(&config, cli.json),
+        Command::Detect { config } => return detect(config.as_deref(), cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
     };
     let show_info = matches!(request, Request::Status { .. });
@@ -93,15 +93,21 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             // A failed apply after a command the user just gave is an error.
             // While an apply is pending, last_apply is the previous one.
-            match s.last_apply.and_then(|a| a.error) {
-                Some(e) if !show_info && !s.apply_pending => {
-                    eprintln!("error: applying the profile failed: {e}");
-                    Ok(ExitCode::FAILURE)
-                }
-                _ => Ok(ExitCode::SUCCESS),
+            if let Some(e) = failed_apply_error(&s, show_info) {
+                eprintln!("error: applying the profile failed: {e}");
+                Ok(ExitCode::FAILURE)
+            } else {
+                Ok(ExitCode::SUCCESS)
             }
         }
     }
+}
+
+fn failed_apply_error(s: &tdp_core::ipc::Status, show_info: bool) -> Option<&str> {
+    if show_info || s.apply_pending {
+        return None;
+    }
+    s.last_apply.as_ref().and_then(|a| a.error.as_deref())
 }
 
 #[derive(Serialize)]
@@ -114,23 +120,43 @@ struct DetectReport {
     note: Option<String>,
 }
 
-fn detect(config_path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> {
-    let cpu = tdp_core::cpu::detect()?;
-    let (cfg, config) = match Config::load(config_path) {
-        Ok(c) => (c, Some(config_path.display().to_string())),
-        Err(_) => (Config::builtin(), None),
+fn build_detect_report(
+    config_path: Option<&std::path::Path>,
+    default_path: &std::path::Path,
+    cpu: tdp_core::cpu::Cpu,
+) -> anyhow::Result<DetectReport> {
+    let (cfg, config) = match config_path {
+        Some(p) => (Config::load(p)?, Some(p.display().to_string())),
+        None => match Config::load(default_path) {
+            Ok(c) => (c, Some(default_path.display().to_string())),
+            Err(ConfigError::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                (Config::builtin(), None)
+            }
+            Err(e) => return Err(e.into()),
+        },
     };
     let (envelope, note) = match effective_envelope(&cfg, cpu.class) {
         Ok(e) => (Some(e), None),
         Err(e) => (None, Some(e.to_string())),
     };
-    let report = DetectReport {
+    Ok(DetectReport {
         supported: Envelope::for_class(cpu.class).is_some(),
         cpu,
         envelope,
         config,
         note,
-    };
+    })
+}
+
+fn detect(config_path: Option<&std::path::Path>, json: bool) -> anyhow::Result<ExitCode> {
+    let cpu = tdp_core::cpu::detect()?;
+    let report = build_detect_report(
+        config_path,
+        std::path::Path::new(tdp_core::DEFAULT_CONFIG_PATH),
+        cpu,
+    )?;
     if json {
         print_json(&report);
     } else {
