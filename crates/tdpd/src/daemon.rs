@@ -11,11 +11,14 @@ use tdp_core::cpu::Cpu;
 use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
 use tdp_core::mode::ModeState;
 use tdp_core::resume::ResumeDetector;
-use tdp_core::ryzenadj::build_args;
+use tdp_core::ryzenadj::{Info, build_args};
 use tdp_core::validate::validate_for_cpu;
 
 /// A suspended-time jump at least this large counts as a resume.
 const RESUME_THRESHOLD: Duration = Duration::from_secs(1);
+/// `ryzenadj --info` results are reused for this long, so clients cannot make
+/// the daemon run ryzenadj as root on every request.
+const INFO_CACHE: Duration = Duration::from_secs(5);
 
 pub struct Daemon {
     config_path: PathBuf,
@@ -29,6 +32,7 @@ pub struct Daemon {
     resume: ResumeDetector,
     last_apply: Option<ApplyRecord>,
     last_apply_at: Option<Instant>,
+    info_cache: Option<(Instant, Result<Info, String>)>,
 }
 
 impl Daemon {
@@ -57,6 +61,7 @@ impl Daemon {
             resume: ResumeDetector::new(RESUME_THRESHOLD),
             last_apply: None,
             last_apply_at: None,
+            info_cache: None,
         })
     }
 
@@ -90,7 +95,7 @@ impl Daemon {
 
     pub fn handle(&mut self, req: Request, now: Instant) -> Response {
         match req {
-            Request::Status => Response::Status(self.status()),
+            Request::Status { info } => Response::Status(self.status(info, now)),
             Request::List => Response::Profiles {
                 profiles: self.profiles(),
             },
@@ -104,16 +109,16 @@ impl Daemon {
                 }
                 self.set_state(ModeState::manual(profile));
                 self.apply("manual", now);
-                Response::Status(self.status())
+                Response::Status(self.status(false, now))
             }
             Request::Auto => {
                 self.set_state(ModeState::auto());
                 self.apply("auto", now);
-                Response::Status(self.status())
+                Response::Status(self.status(false, now))
             }
             Request::Reapply => {
                 self.apply("requested", now);
-                Response::Status(self.status())
+                Response::Status(self.status(false, now))
             }
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
                 Ok(cfg) => {
@@ -125,7 +130,7 @@ impl Daemon {
                     self.set_state(st);
                     log::info!("config reloaded");
                     self.apply("reload", now);
-                    Response::Status(self.status())
+                    Response::Status(self.status(false, now))
                 }
                 Err(e) => {
                     log::warn!("reload rejected, keeping current config: {e:#}");
@@ -171,10 +176,14 @@ impl Daemon {
         self.last_apply_at = Some(now);
     }
 
-    fn status(&mut self) -> Status {
-        let (info, info_error) = match self.backend.info() {
-            Ok(i) => (Some(i), None),
-            Err(e) => (None, Some(e.to_string())),
+    fn status(&mut self, with_info: bool, now: Instant) -> Status {
+        let (info, info_error) = if with_info {
+            match self.info(now) {
+                Ok(i) => (Some(i), None),
+                Err(e) => (None, Some(e)),
+            }
+        } else {
+            (None, None)
         };
         Status {
             mode: self.state.mode,
@@ -186,6 +195,17 @@ impl Daemon {
             last_apply: self.last_apply.clone(),
             info,
             info_error,
+        }
+    }
+
+    fn info(&mut self, now: Instant) -> Result<Info, String> {
+        match &self.info_cache {
+            Some((at, cached)) if now.duration_since(*at) < INFO_CACHE => cached.clone(),
+            _ => {
+                let fresh = self.backend.info().map_err(|e| e.to_string());
+                self.info_cache = Some((now, fresh.clone()));
+                fresh
+            }
         }
     }
 
@@ -220,16 +240,17 @@ fn load_config(path: &std::path::Path, cpu: &Cpu) -> anyhow::Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tdp_core::backend::BackendError;
     use tdp_core::config::DEFAULT_CONFIG_TOML;
     use tdp_core::cpu::CpuClass;
     use tdp_core::mode::Mode;
-    use tdp_core::ryzenadj::Info;
 
     #[derive(Clone, Default)]
     struct Mock {
         calls: Arc<Mutex<Vec<Vec<String>>>>,
+        info_calls: Arc<AtomicUsize>,
         fail: bool,
     }
 
@@ -245,6 +266,7 @@ mod tests {
             Ok(())
         }
         fn info(&mut self) -> Result<Info, BackendError> {
+            self.info_calls.fetch_add(1, Ordering::SeqCst);
             Err(BackendError::InfoUnavailable("mock".into()))
         }
     }
@@ -313,7 +335,7 @@ mod tests {
         let mut d = env.daemon().unwrap();
         d.start(Instant::now(), Some(false), S0);
         assert_eq!(env.mock.take(), [SILENT]);
-        let s = status(d.handle(Request::Status, Instant::now()));
+        let s = status(d.handle(Request::Status { info: true }, Instant::now()));
         assert_eq!(s.active_profile, "silent");
         assert_eq!(s.last_apply.unwrap().reason, "startup");
         assert!(s.info_error.unwrap().contains("mock"));
@@ -340,18 +362,46 @@ mod tests {
         );
         assert_eq!(env.mock.take(), [SILENT], "resumed");
 
-        d.tick(
-            t0 + Duration::from_secs(60),
-            Some(false),
-            Duration::from_secs(300),
-        );
+        let at = |s| {
+            (
+                t0 + Duration::from_secs(s),
+                Some(false),
+                Duration::from_secs(300),
+            )
+        };
+        let (t, ac, sus) = at(60);
+        d.tick(t, ac, sus);
         assert!(env.mock.take().is_empty(), "54 s since last apply");
-        d.tick(
-            t0 + Duration::from_secs(66),
-            Some(false),
-            Duration::from_secs(300),
-        );
+        let (t, ac, sus) = at(66);
+        d.tick(t, ac, sus);
         assert_eq!(env.mock.take(), [SILENT], "periodic");
+    }
+
+    #[test]
+    fn info_is_opt_in_and_cached() {
+        let env = Env::new("info");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), S0);
+        let calls = || env.mock.info_calls.load(Ordering::SeqCst);
+
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!((s.info, s.info_error, calls()), (None, None, 0));
+        d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            t0,
+        );
+        d.handle(Request::Auto, t0);
+        assert_eq!(calls(), 0, "commands do not run --info");
+
+        let s = status(d.handle(Request::Status { info: true }, t0));
+        assert!(s.info_error.unwrap().contains("mock"));
+        d.handle(Request::Status { info: true }, t0 + Duration::from_secs(4));
+        assert_eq!(calls(), 1, "cached for 5 s");
+        d.handle(Request::Status { info: true }, t0 + Duration::from_secs(5));
+        assert_eq!(calls(), 2, "refreshed after 5 s");
     }
 
     #[test]
@@ -444,7 +494,7 @@ mod tests {
         env.mock.fail = true;
         let mut d = env.daemon().unwrap();
         d.start(Instant::now(), Some(true), S0);
-        let s = status(d.handle(Request::Status, Instant::now()));
+        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
         assert!(s.last_apply.unwrap().error.unwrap().contains("boom"));
     }
 

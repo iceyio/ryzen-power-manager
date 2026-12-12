@@ -20,7 +20,12 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
-    Status,
+    /// With `info`, the reply includes live `ryzenadj --info` values. That
+    /// runs ryzenadj as root, so pollers such as the tray leave it off.
+    Status {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        info: bool,
+    },
     List,
     /// Pin a profile (manual mode).
     Set {
@@ -139,7 +144,11 @@ mod tests {
     #[test]
     fn request_wire_format() {
         let cases = [
-            (Request::Status, r#"{"cmd":"status"}"#),
+            (Request::Status { info: false }, r#"{"cmd":"status"}"#),
+            (
+                Request::Status { info: true },
+                r#"{"cmd":"status","info":true}"#,
+            ),
             (Request::List, r#"{"cmd":"list"}"#),
             (
                 Request::Set {
@@ -214,7 +223,8 @@ mod tests {
 
     #[test]
     fn missing_socket_means_not_running() {
-        let err = call(Path::new("/nonexistent/tdpd.sock"), &Request::Status).unwrap_err();
+        let req = Request::Status { info: false };
+        let err = call(Path::new("/nonexistent/tdpd.sock"), &req).unwrap_err();
         assert!(matches!(err, ClientError::NotRunning(_)), "{err}");
     }
 }

@@ -34,7 +34,7 @@ enum View {
 impl View {
     fn fetch(socket: &std::path::Path) -> Self {
         let call = |req| ipc::call(socket, &req).map_err(|e| e.to_string());
-        match (call(Request::Status), call(Request::List)) {
+        match (call(Request::Status { info: false }), call(Request::List)) {
             (Ok(Response::Status(status)), Ok(Response::Profiles { profiles })) => Self::Running {
                 status: Box::new(status),
                 profiles,
