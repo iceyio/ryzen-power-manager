@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- AC detection also counts USB-C chargers (`USB` supplies), ignores
+  peripheral supplies, and falls back to the battery status when no charger
+  entry exists.
+- `status` includes live `ryzenadj --info` values only when asked
+  (`tdpctl status` asks, the tray does not), and the daemon caches them for
+  5 s.
+- `ryzenadj` calls are killed after 10 s instead of blocking the daemon.
+- The daemon reapplies the profile once more 10 s after a resume, for firmware
+  that resets the limits shortly after waking.
+
 ## [0.1.0]
 
 First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
