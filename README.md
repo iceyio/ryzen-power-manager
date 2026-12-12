@@ -1,58 +1,49 @@
+<div align="center">
+
 # ryzen-tdp-manager
 
-[![CI](https://github.com/isaiah76/ryzen-tdp-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/isaiah76/ryzen-tdp-manager/actions/workflows/ci.yml)
+**Automated TDP and thermal limit manager for AMD Ryzen mobile APUs on Linux.**
 
-A TDP (power limit) manager for AMD Ryzen mobile APUs on Linux. It wraps
-[`ryzenadj`](https://github.com/FlyGoat/RyzenAdj) with:
+[![CI](https://img.shields.io/github/actions/workflow/status/isaiah76/ryzen-tdp-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/isaiah76/ryzen-tdp-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/isaiah76/ryzen-tdp-manager?style=flat-square&label=release)](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square&logo=linux&logoColor=white)](https://github.com/isaiah76/ryzen-tdp-manager)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-lightgrey?style=flat-square)](LICENSE-MIT)
 
-- **`tdpd`**, a root daemon that applies named profiles and **reapplies them**
-  after resume, AC plug/unplug, and on a timer (some firmware silently resets
-  the limits).
-- **`tdpctl`**, a command-line client.
-- **`tdp-tray`**, a system tray icon for switching profiles.
+<br />
 
-Every profile is validated against a per-CPU-class envelope before anything
-reaches `ryzenadj`, and unprivileged users can only pick profiles from the
-root-owned config, never send raw wattages.
+[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest)
 
-> [!WARNING]
-> **Use at your own risk.** Changing power limits can cause instability,
-> higher temperatures and reduced battery life, and may void your warranty.
-> This project is not affiliated with or endorsed by AMD. The envelopes below
-> are conservative project defaults, **not AMD specifications**.
+</div>
+
+---
+
+Manage power and thermal limits on AMD Ryzen laptops through a background daemon, CLI, and system tray. Profiles are validated per CPU class and reapplied automatically after sleep, charger changes, and firmware resets.
 
 ## Install
 
-### Arch Linux
-
-You need [`ryzenadj`](https://aur.archlinux.org/packages/ryzenadj) from the
-AUR first (for example `yay -S ryzenadj`). Then download the installer, read
-it, and run it as your normal user:
+On Arch Linux, install [`ryzenadj`](https://aur.archlinux.org/packages/ryzenadj) from the AUR first (for example `yay -S ryzenadj`), then run the release installer as your normal user:
 
 ```sh
 curl -fLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
-less install.sh
 bash install.sh
 ```
 
-It installs the prebuilt package from the latest
-[release](https://github.com/isaiah76/ryzen-tdp-manager/releases) with
-`pacman`, adds you to the `tdp` group, checks that `ryzenadj` can reach the
-SMU (and offers to add `iomem=relaxed` to GRUB if not), and starts `tdpd`.
-Log out and back in afterwards so the group applies, then run `tdpctl status`.
+The installer downloads and installs the latest [release package](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest) with `pacman`, adds your user to the `tdp` group, checks SMU access (offering to add `iomem=relaxed` to GRUB if needed), and starts `tdpd`. Log out and back in for the group change to take effect, then check `tdpctl status`.
 
-To build the package yourself instead: `cd packaging && makepkg -si`.
+<details>
+<summary>Build from source, other distributions, or uninstall</summary>
 
-Uninstall:
+**Arch PKGBUILD:** `cd packaging && makepkg -si`
+
+**Uninstall (Arch):**
 
 ```sh
 sudo systemctl disable --now tdpd.service
 sudo pacman -R ryzen-tdp-manager
 ```
 
-### Other distributions
-
-Requires Rust (stable) and `ryzenadj` in `PATH`.
+**Other Linux distributions** (requires stable Rust and `ryzenadj` in `PATH`):
 
 ```sh
 cargo build --release
@@ -63,13 +54,12 @@ sudo install -Dm644 packaging/config.toml /etc/ryzen-tdp-manager/config.toml
 sudo install -Dm644 packaging/tdp-tray.desktop /etc/xdg/autostart/tdp-tray.desktop
 sudo systemd-sysusers
 sudo systemctl daemon-reload
-tdpctl detect && tdpctl check-config  # is this CPU and config supported?
-sudo usermod -aG tdp "$USER"          # then log out and back in
+tdpctl detect && tdpctl check-config
+sudo usermod -aG tdp "$USER"
 sudo systemctl enable --now tdpd.service
 ```
 
-If `tdpctl status` reports that applying or `--info` failed, see
-[Troubleshooting](#troubleshooting).
+</details>
 
 ## Usage
 
@@ -84,27 +74,15 @@ tdpctl detect              # CPU class and envelope (no daemon needed)
 tdpctl check-config [PATH] # validate a config (no daemon needed)
 ```
 
-Add `--json` to any command for machine-readable output.
+Pass `--json` to any command for machine-readable output.
 
-**Modes.** In `auto` mode the daemon uses `ac_profile` on AC and
-`battery_profile` on battery. `tdpctl set` switches to `manual` mode and pins
-that profile until `tdpctl auto`. The mode survives restarts
-(`/var/lib/ryzen-tdp-manager/state.json`).
+In `auto` mode, `tdpd` follows `ac_profile` on external power and `battery_profile` on battery; `tdpctl set` switches to `manual` mode and pins the chosen profile across restarts (`/var/lib/ryzen-tdp-manager/state.json`) until `tdpctl auto`.
 
-**Tray.** `tdp-tray` starts with your desktop session (XDG autostart). It
-shows the active profile, a radio list of profiles, an "Auto (AC/battery)"
-checkmark and Quit. If the daemon is not running, or you are not in the `tdp`
-group, it says so instead of failing. It needs a StatusNotifierItem host:
-KDE Plasma has one built in; GNOME needs the AppIndicator extension;
-Waybar and similar bars need their tray module enabled. Window managers and
-Wayland compositors that ignore XDG autostart (Sway, Hyprland, i3, MangoWC
-and others) need `tdp-tray` added to their own startup, for example
-`exec-once = tdp-tray` in Hyprland or `exec tdp-tray` in Sway.
+`tdp-tray` starts automatically on desktops that support XDG autostart and provides a StatusNotifierItem menu for switching profiles or toggling auto mode. Compositors and window managers that ignore XDG autostart (such as Hyprland, Sway, i3, or MangoWC) should launch `tdp-tray` from their startup config (e.g. `exec-once = tdp-tray`).
 
 ## Configuration
 
-`/etc/ryzen-tdp-manager/config.toml` (root-owned). After editing, run
-`tdpctl check-config` then `tdpctl reload`.
+Edit `/etc/ryzen-tdp-manager/config.toml` as root, then validate and reload with `tdpctl check-config && tdpctl reload`.
 
 ```toml
 [daemon]
@@ -133,44 +111,32 @@ temp_c = 90                  # temperature target (Tctl)
 
 | Key | Meaning |
 | --- | --- |
-| `reapply_interval_secs` | Periodic reapply. Minimum 30 s: very frequent reapplies have been reported to crash some machines. |
-| `ac_profile`, `battery_profile` | Profiles used in auto mode. Must exist. |
-| `default_mode` | `auto` or `manual` (pins `ac_profile`). Only used before any state is saved. |
-| `allow_soc_limits` | SoC rail limits are sent only when this is `true` **and** the profile sets them. CPU core limits are never copied to the SoC rail. |
-| `force` | Run on desktop or unrecognised CPUs, using the U-class envelope unless overridden. |
-| `[envelope]` | Override any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`. |
-| `stapm_w`, `slow_w`, `fast_w` | Watts. Must satisfy `stapm_w ≤ slow_w ≤ fast_w`, STAPM within the envelope, fast PPT up to the envelope maximum. |
-| `temp_c` | °C, within the envelope (hard ceiling 105 °C). |
-| `vrm_current_a`, `vrm_max_current_a` | Amps, optional. Only sent when set. |
+| `reapply_interval_secs` | Periodic reapply interval (minimum 30 s). |
+| `ac_profile`, `battery_profile` | Profiles used in `auto` mode; both must exist. |
+| `default_mode` | `auto` or `manual` (pins `ac_profile`), used only before state is saved. |
+| `allow_soc_limits` | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail. |
+| `force` | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden. |
+| `[envelope]` | Overrides any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`. |
+| `stapm_w`, `slow_w`, `fast_w` | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope. |
+| `temp_c` | Whole-number °C within the envelope (hard ceiling 105 °C). |
+| `vrm_current_a`, `vrm_max_current_a` | Optional VDD current limits in amps; only sent when set. |
 
-Validation errors name the profile, field and allowed range, for example:
-
-```
-profile 'turbo': stapm_w: 40 W is outside the allowed range 6–25 W
-```
-
-### Default profiles (U class, e.g. Ryzen 5 3500U)
+**Default profiles** (U class, e.g. Ryzen 5 3500U):
 
 | Profile | STAPM / slow / fast | Temp | Notes |
 | --- | --- | --- | --- |
-| `silent` | 8 / 8 / 10 W | 80 °C | Below stock: quiet, longer battery |
+| `silent` | 8 / 8 / 10 W | 80 °C | Quiet, longer battery life |
 | `balanced` | 15 / 15 / 20 W | 90 °C | Stock-like for a 15 W chip |
 | `performance` | 20 / 22 / 25 W | 90 °C | Above stock |
 | `turbo` | 25 / 25 / 30 W | 90 °C | Well above stock; watch temperatures |
 
-### CPU classes and envelopes
-
-The class comes from the `model name` in `/proc/cpuinfo`. Desktop and
-unrecognised CPUs are refused unless `force = true`.
+**CPU classes and default envelopes** (detected from `/proc/cpuinfo`; desktop/unknown CPUs require `force = true`):
 
 | Class | Matches | STAPM | Fast PPT max | Temp | VDD / SoC current max |
 | --- | --- | --- | --- | --- | --- |
 | U | `…U`, `…C`, other `Ryzen AI` | 6–25 W | 30 W | 60–95 °C | 70 / 20 A |
 | H | `…H`, `…HS`, `Ryzen AI Max` | 6–45 W | 54 W | 60–95 °C | 120 / 30 A |
 | HX | `…HX`, `Ryzen AI 9 HX …` | 6–55 W | 75 W | 60–95 °C | 160 / 40 A |
-
-These are conservative project defaults, not AMD specifications. Override
-them in `[envelope]` if you know your machine.
 
 ## Architecture
 
@@ -191,87 +157,9 @@ flowchart LR
 
 | Crate | Role |
 | --- | --- |
-| `crates/tdp-core` | CPU detection, envelopes, config and validation, `ryzenadj` argv builder and `--info` parser, `Backend` trait, IPC types, AC and resume helpers. Validation is pure and unit-tested. |
-| `crates/tdpd` | Daemon: socket server, event loop, state persistence. |
-| `crates/tdpctl` | CLI client. |
-| `crates/tdp-tray` | StatusNotifierItem tray (`ksni`). |
+| `crates/tdp-core` | CPU detection, envelopes, config/validation, `ryzenadj` argv builder and `--info` parser, `Backend` trait, IPC types, AC and resume helpers. |
+| `crates/tdpd` | Root daemon: Unix socket server, event loop, and state persistence. |
+| `crates/tdpctl` | Command-line client. |
+| `crates/tdp-tray` | StatusNotifierItem system tray (`ksni`). |
 
-The daemon reapplies the active profile when the AC state changes, after a
-resume (detected as a jump in `CLOCK_BOOTTIME − CLOCK_MONOTONIC`) and once
-more 10 s later, and every `reapply_interval_secs`.
-
-**AC detection.** A charger is any supply in `/sys/class/power_supply` of
-type `Mains` (barrel) or `USB` (USB-C PD). Peripheral supplies
-(`scope=Device`) are ignored. Without any charger entry, the system battery's
-`status` decides (`Discharging` means battery).
-
-Each `ryzenadj` call is killed after 10 s and reported as a failed apply.
-Client commands (`set`, `auto`, `reapply`, `reload`) run `ryzenadj` at most
-once every 2 s; a quicker one is applied on the next tick, and `tdpctl status`
-shows it as pending.
-
-**Protocol.** One JSON request per line on the socket, one JSON reply line
-back: `{"cmd":"status"}`, `{"cmd":"list"}`, `{"cmd":"set","profile":"turbo"}`,
-`{"cmd":"auto"}`, `{"cmd":"reapply"}`, `{"cmd":"reload"}`. Live
-`ryzenadj --info` values are only included with `{"cmd":"status","info":true}`
-(as `tdpctl status` sends), and the daemon reuses them for 5 s, so polling
-clients such as the tray never make it run `ryzenadj` as root.
-
-## Troubleshooting
-
-**`ryzenadj --info unavailable` / applying fails.** `ryzenadj` needs access to
-the SMU, either through the `ryzen_smu` kernel module or through `/dev/mem`,
-which needs the `iomem=relaxed` kernel parameter. Install and load
-`ryzen_smu` (AUR: `ryzen_smu-dkms-git`), or add `iomem=relaxed` to your
-kernel command line. With Secure Boot, kernel lockdown blocks `/dev/mem`, so
-use `ryzen_smu`. Some platforms do not expose a power table at all: limits
-may still apply while `--info` stays unavailable.
-
-**Limits keep resetting.** Some firmware and embedded controllers reset the
-limits periodically or on power events. The daemon reapplies on AC changes,
-on resume and again 10 s after it, and every `reapply_interval_secs`; lower
-the interval (minimum 30 s)
-if your firmware resets faster. Check `journalctl -u tdpd` for apply errors.
-
-**`daemon not running`.** `sudo systemctl enable --now tdpd.service`, then
-`journalctl -u tdpd` if it exits. A config that fails validation stops the
-daemon from starting: run `tdpctl check-config`.
-
-**`permission denied` on the socket.** Add yourself to the `tdp` group and
-log in again: `sudo usermod -aG tdp "$USER"`.
-
-**`desktop CPUs are not supported` / `unknown`.** Your CPU was not recognised
-as a mobile Ryzen. Check `tdpctl detect`. Set `force = true` under
-`[advanced]` only if you know what you are doing.
-
-## Development
-
-```sh
-cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build && tests/smoke.sh   # end-to-end with a fake ryzenadj
-tests/install-grub.sh           # install.sh's GRUB edit
-```
-
-Releases: bump the version in `Cargo.toml` and `packaging/PKGBUILD`, date the
-CHANGELOG entry, and push a `vX.Y.Z` tag. The release workflow builds the
-package in an Arch container and attaches it and `install.sh` to a GitHub
-release.
-
-Run the daemon unprivileged against the fake `ryzenadj`:
-
-```sh
-mkdir -p /tmp/tdp
-FAKE_RYZENADJ_LOG=/tmp/tdp/calls.log target/debug/tdpd --foreground \
-  --config packaging/config.toml --socket /tmp/tdp/tdpd.sock \
-  --state-dir /tmp/tdp --ryzenadj tests/fake-ryzenadj
-target/debug/tdpctl --socket /tmp/tdp/tdpd.sock status
-```
-
-`--dry-run` logs the `ryzenadj` commands instead of running them.
-
-## License
-
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option.
+`tdpd` reapplies the active profile on AC changes, on resume (`CLOCK_BOOTTIME − CLOCK_MONOTONIC` jump) and again 10 s later, and every `reapply_interval_secs`. External power is detected from `/sys/class/power_supply` entries of type `Mains`, `USB`, or `USB_*` (ignoring `scope=Device` peripherals), falling back to system battery status if no charger entry exists. Each `ryzenadj` call times out after 10 s, client apply requests are rate-limited to once every 2 s, and live `ryzenadj --info` reads are opt-in (`{"cmd":"status","info":true}`) and cached for 5 s.
