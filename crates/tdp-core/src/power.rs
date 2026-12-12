@@ -6,9 +6,9 @@ pub const SYSFS_POWER_SUPPLY: &str = "/sys/class/power_supply";
 
 /// Whether the system runs on external power.
 ///
-/// Adapters are supplies of type `Mains` (barrel chargers) or `USB` (USB-C
-/// PD, e.g. `ucsi-source-psy-*`). Supplies with `scope` = `Device` belong to
-/// peripherals and are ignored.
+/// Adapters are supplies of type `Mains` (barrel chargers), `USB`, or
+/// `USB_*` (USB-C PD, e.g. `USB_PD`, `USB_C`). Supplies with `scope` =
+/// `Device` belong to peripherals and are ignored.
 ///
 /// `Some(true)` if any adapter is online, `Some(false)` if adapters exist but
 /// none is online. Without adapter entries, falls back to the system battery's
@@ -27,7 +27,7 @@ pub fn ac_online(root: &Path) -> Option<bool> {
             continue;
         }
         match read(&dir.join("type")).as_deref() {
-            Some("Mains" | "USB") => {
+            Some(t) if t == "Mains" || t == "USB" || t.starts_with("USB_") => {
                 adapter_found = true;
                 if read(&dir.join("online")).as_deref() == Some("1") {
                     return Some(true);
@@ -113,6 +113,25 @@ mod tests {
                         "ucsi-source-psy-USBC000:001",
                         &[("type", "USB"), ("online", "0")],
                     ),
+                    BAT_CHARGING,
+                ],
+                Some(false),
+            ),
+            (
+                "usb-pd-on",
+                &[
+                    mains("0"),
+                    (
+                        "CROS_USBPD_CHARGER0",
+                        &[("type", "USB_PD"), ("online", "1")],
+                    ),
+                ],
+                Some(true),
+            ),
+            (
+                "usb-c-off",
+                &[
+                    ("tcpm-source", &[("type", "USB_C"), ("online", "0")]),
                     BAT_CHARGING,
                 ],
                 Some(false),
