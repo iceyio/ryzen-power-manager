@@ -59,15 +59,19 @@ fn group_id(name: &str) -> Option<u32> {
     (!grp.is_null()).then(|| unsafe { (*grp).gr_gid })
 }
 
-/// Accepts connections on a background thread.
+/// Accepts connections on a background thread and serves each on its own
+/// thread, so a slow client cannot block the others.
 pub fn spawn(listener: UnixListener, jobs: Sender<Job>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
                 Ok(s) => {
-                    if let Err(e) = serve(s, &jobs) {
-                        log::debug!("client error: {e}");
-                    }
+                    let jobs = jobs.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = serve(s, &jobs) {
+                            log::debug!("client error: {e}");
+                        }
+                    });
                 }
                 Err(e) => log::warn!("accept failed: {e}"),
             }
@@ -116,7 +120,14 @@ mod tests {
             }
         });
 
+        // A client that connects and never sends must not block others.
+        let _idle = UnixStream::connect(&path).unwrap();
+        let start = std::time::Instant::now();
         let resp = call(&path, &Request::List).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "blocked by idle client"
+        );
         assert_eq!(
             resp,
             Response::Error {
