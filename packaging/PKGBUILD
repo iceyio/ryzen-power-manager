@@ -1,6 +1,6 @@
 # Maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
 pkgname=ryzen-tdp-manager
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="TDP manager daemon, CLI and tray for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
@@ -12,7 +12,8 @@ optdepends=('ryzen_smu-dkms-git: SMU access without iomem=relaxed')
 backup=('etc/ryzen-tdp-manager/config.toml')
 install=ryzen-tdp-manager.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5a0c87c5352457a34f1919e1e6ced00c479d2f64c2cc8d1e0c15157f0908971e')
+# Filled in by updpkgsums after the v$pkgver tag exists.
+sha256sums=('SKIP')
 
 prepare() {
   cd "$pkgname-$pkgver"

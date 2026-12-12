@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "tdp-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "log",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "tdp-tray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "env_logger",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "tdpctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "tdpd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
