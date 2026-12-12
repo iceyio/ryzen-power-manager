@@ -65,7 +65,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let request = match cli.command {
-        Command::Status => Request::Status,
+        Command::Status => Request::Status { info: true },
         Command::List => Request::List,
         Command::Set { profile } => Request::Set { profile },
         Command::Auto => Request::Auto,
@@ -74,7 +74,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Detect { config } => return detect(&config, cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
     };
-    let show_info = matches!(request, Request::Status);
+    let show_info = matches!(request, Request::Status { .. });
     match ipc::call(&cli.socket, &request)? {
         Response::Error { message } => bail!(message),
         Response::Profiles { profiles } => {
