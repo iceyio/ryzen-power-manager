@@ -206,3 +206,100 @@ fn check_config(path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> 
 fn print_json<T: Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).expect("serializable"));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdp_core::config::DEFAULT_CONFIG_TOML;
+    use tdp_core::cpu::{Cpu, CpuClass};
+    use tdp_core::ipc::{ApplyRecord, Status};
+    use tdp_core::mode::Mode;
+
+    fn u_cpu() -> Cpu {
+        Cpu {
+            model: "AMD Ryzen 5 3500U".into(),
+            class: CpuClass::U,
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tdpctl-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detect_uses_builtin_when_default_missing() {
+        let dir = temp_dir("missing-default");
+        let missing = dir.join("config.toml");
+        let report = build_detect_report(None, &missing, u_cpu()).unwrap();
+        assert_eq!(report.config, None);
+        assert_eq!(report.envelope, Envelope::for_class(CpuClass::U));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detect_errors_on_corrupt_default_config() {
+        let dir = temp_dir("corrupt-default");
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, "not valid toml = [").unwrap();
+        assert!(build_detect_report(None, &cfg, u_cpu()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detect_errors_on_missing_explicit_config() {
+        let dir = temp_dir("missing-explicit");
+        let missing = dir.join("nope.toml");
+        let default = dir.join("default.toml");
+        assert!(build_detect_report(Some(&missing), &default, u_cpu()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detect_applies_explicit_config_overrides() {
+        let dir = temp_dir("explicit-override");
+        let cfg = dir.join("config.toml");
+        std::fs::write(
+            &cfg,
+            format!("{DEFAULT_CONFIG_TOML}\n[envelope]\nstapm_max_w = 28\n"),
+        )
+        .unwrap();
+        let report = build_detect_report(Some(&cfg), &dir.join("default.toml"), u_cpu()).unwrap();
+        assert_eq!(
+            report.config.as_deref(),
+            Some(cfg.to_string_lossy().as_ref())
+        );
+        assert_eq!(report.envelope.unwrap().stapm_max_w, 28);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_apply_error_respects_show_info_and_pending() {
+        let mut s = Status {
+            mode: Mode::Manual,
+            active_profile: "turbo".into(),
+            on_ac: Some(true),
+            cpu_model: "AMD Ryzen 5 3500U".into(),
+            cpu_class: CpuClass::U,
+            dry_run: false,
+            last_apply: Some(ApplyRecord {
+                profile: "turbo".into(),
+                reason: "manual".into(),
+                at_unix: 1,
+                error: Some("boom".into()),
+            }),
+            apply_pending: false,
+            info: None,
+            info_error: None,
+        };
+        assert_eq!(failed_apply_error(&s, false), Some("boom"));
+        assert_eq!(failed_apply_error(&s, true), None);
+        s.apply_pending = true;
+        assert_eq!(failed_apply_error(&s, false), None);
+        s.apply_pending = false;
+        s.last_apply.as_mut().unwrap().error = None;
+        assert_eq!(failed_apply_error(&s, false), None);
+    }
+}
