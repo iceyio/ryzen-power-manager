@@ -349,4 +349,128 @@ mod tests {
         let v = View::fetch(std::path::Path::new("/nonexistent/tdpd.sock"));
         assert!(matches!(v, View::Unavailable(e) if e.contains("daemon not running")));
     }
+
+    #[test]
+    fn poll_ignores_stale_snapshot_after_action() {
+        let mut turbo = sample_status();
+        turbo.mode = Mode::Manual;
+        turbo.active_profile = "turbo".into();
+        let action_seq = Arc::new(AtomicU64::new(0));
+        let mut tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Running {
+                status: Box::new(turbo),
+                profiles: vec![],
+            },
+            error: None,
+            error_at: None,
+            action_seq: Arc::clone(&action_seq),
+        };
+        let silent_view = View::Running {
+            status: Box::new(sample_status()),
+            profiles: vec![],
+        };
+        action_seq.fetch_add(1, Ordering::AcqRel);
+        tray.apply_poll(0, silent_view.clone(), Instant::now());
+        assert_eq!(tray.view.summary(), "turbo (manual, battery)");
+
+        tray.apply_poll(1, silent_view, Instant::now());
+        assert_eq!(tray.view.summary(), "silent (auto, battery)");
+    }
+
+    #[test]
+    fn poll_keeps_error_until_ttl() {
+        let t0 = Instant::now();
+        let mut tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Running {
+                status: Box::new(sample_status()),
+                profiles: vec![],
+            },
+            error: Some("boom".into()),
+            error_at: Some(t0),
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+        let view = tray.view.clone();
+        tray.apply_poll(0, view.clone(), t0 + Duration::from_secs(5));
+        assert_eq!(tray.error.as_deref(), Some("boom"));
+
+        tray.apply_poll(0, view, t0 + ERROR_TTL);
+        assert_eq!(tray.error, None);
+        assert_eq!(tray.error_at, None);
+    }
+
+    #[test]
+    fn send_reuses_status_and_updates_view() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixListener;
+        use tdp_core::ipc::{read_message, write_message};
+
+        let dir = std::env::temp_dir().join(format!("tdp-tray-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tdpd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let stream = stream.unwrap();
+                let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
+                req_tx.send(req.clone()).unwrap();
+                let resp = match req {
+                    Request::Set { profile } => {
+                        let mut s = sample_status();
+                        s.mode = Mode::Manual;
+                        s.active_profile = profile;
+                        Response::Status(s)
+                    }
+                    Request::List => Response::Profiles {
+                        profiles: vec![ProfileSummary {
+                            name: "turbo".into(),
+                            stapm_w: 25,
+                            slow_w: 25,
+                            fast_w: 30,
+                            temp_c: 90,
+                            active: true,
+                        }],
+                    },
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                write_message(&mut &stream, &resp).unwrap();
+            }
+        });
+
+        let mut tray = TdpTray {
+            socket: sock,
+            view: View::Running {
+                status: Box::new(sample_status()),
+                profiles: vec![],
+            },
+            error: Some("old error".into()),
+            error_at: Some(Instant::now()),
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+
+        tray.send(Request::Set {
+            profile: "turbo".into(),
+        });
+        server.join().unwrap();
+
+        let seen: Vec<Request> = req_rx.try_iter().collect();
+        assert_eq!(
+            seen,
+            vec![
+                Request::Set {
+                    profile: "turbo".into()
+                },
+                Request::List
+            ]
+        );
+        assert_eq!(tray.error, None);
+        assert_eq!(tray.error_at, None);
+        assert_eq!(tray.action_seq.load(Ordering::Acquire), 1);
+        assert_eq!(tray.view.summary(), "turbo (manual, battery)");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
