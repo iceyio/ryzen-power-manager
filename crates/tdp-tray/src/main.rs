@@ -6,11 +6,14 @@ use ksni::MenuItem;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tdp_core::ipc::{self, ProfileSummary, Request, Response, Status};
 use tdp_core::mode::Mode;
 
 const POLL: Duration = Duration::from_secs(5);
+const ERROR_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
 #[command(version, about = "System tray for ryzen-tdp-manager")]
@@ -65,8 +68,11 @@ impl View {
 struct TdpTray {
     socket: PathBuf,
     view: View,
-    /// Why the last menu action failed; cleared on the next poll.
+    /// Why the last menu action failed; cleared on success or after ERROR_TTL.
     error: Option<String>,
+    error_at: Option<Instant>,
+    /// Incremented on every menu action so an in-flight poll cannot overwrite it.
+    action_seq: Arc<AtomicU64>,
 }
 
 impl TdpTray {
@@ -80,8 +86,24 @@ impl TdpTray {
         if let Some(e) = &error {
             log::warn!("{req:?} failed: {e}");
         }
+        self.error_at = error.is_some().then(Instant::now);
         self.error = error;
         self.view = View::fetch(&self.socket);
+        self.action_seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn apply_poll(&mut self, started_seq: u64, view: View, now: Instant) {
+        if self.action_seq.load(Ordering::Acquire) != started_seq {
+            return;
+        }
+        self.view = view;
+        if self
+            .error_at
+            .is_some_and(|at| now.duration_since(at) >= ERROR_TTL)
+        {
+            self.error = None;
+            self.error_at = None;
+        }
     }
 }
 
@@ -209,10 +231,13 @@ fn quit() -> MenuItem<TdpTray> {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
+    let action_seq = Arc::new(AtomicU64::new(0));
     let tray = TdpTray {
         view: View::fetch(&args.socket),
         socket: args.socket.clone(),
         error: None,
+        error_at: None,
+        action_seq: Arc::clone(&action_seq),
     };
     let handle = match tray.spawn() {
         Ok(h) => h,
@@ -223,11 +248,12 @@ fn main() {
     };
     loop {
         std::thread::sleep(POLL);
+        let seq = action_seq.load(Ordering::Acquire);
         let view = View::fetch(&args.socket);
-        let updated = handle.update(|t| {
-            t.view = view;
-            t.error = None;
-        });
+        if action_seq.load(Ordering::Acquire) != seq {
+            continue;
+        }
+        let updated = handle.update(|t| t.apply_poll(seq, view, Instant::now()));
         if updated.is_none() {
             break;
         }
@@ -284,6 +310,8 @@ mod tests {
                 profiles: vec![],
             },
             error: Some("unknown profile 'eco'".into()),
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
         };
         let labels = labels(&tray);
         assert_eq!(labels[0], "silent (auto, battery)");
