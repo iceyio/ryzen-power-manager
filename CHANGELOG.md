@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
+### Fixed
+
+- `install.sh`: avoid `pipefail` `SIGPIPE` in SMU and group checks, handle
+  trailing comments and spaces in GRUB edits, preserve `/etc/default/grub`
+  permissions and backups, and handle non-TTY runs safely.
+- `tdpd`: cap concurrent client socket threads to prevent thread exhaustion.
+- `tdp-core`: detect `USB_*` sysfs charger types (`USB_PD`, `USB_C`, etc.)
+  for AC power detection.
+- `tdpctl detect`: report config read/parse errors and missing explicit
+  `--config` paths instead of silently falling back to built-in defaults.
+- `tdp-tray`: prevent stale background polls from overwriting recent clicks,
+  keep action errors visible for 15 s, short-circuit failed polls, and reuse
+  the returned `Status` after menu actions.
+
+### Removed
+
+- Removed the legacy `legacy/tdp-control.sh` script.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added
@@ -48,6 +68,7 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.2
 [0.1.1]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.1
 [0.1.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.0
