@@ -39,7 +39,6 @@ fail() {
 }
 ctl() { "$bin/tdpctl" --socket "$sock" "$@"; }
 last_call() { tail -n1 "$FAKE_RYZENADJ_LOG"; }
-expect_last() { [[ $(last_call) == "$1" ]] || fail "expected '$1', got '$(last_call)'"; }
 # Waits up to 6 s for the last call to match (the daemon ticks every 2 s).
 wait_last() {
   for _ in $(seq 60); do
@@ -77,11 +76,11 @@ grep -q "daemon not running" <<<"$out" || fail "unclear error: $out"
 
 echo "== startup applies the AC profile"
 start_daemon
-expect_last "$BALANCED"
+wait_last "$BALANCED"
 
 echo "== set pins a profile"
 ctl set turbo >/dev/null
-expect_last "$TURBO"
+wait_last "$TURBO"
 ctl --json status | grep -q '"mode": "manual"' || fail "mode not manual"
 ctl status | grep -q "STAPM LIMIT" || fail "status lacks live values"
 ctl list | grep -q '^\* turbo' || fail "list does not mark turbo"
@@ -92,13 +91,19 @@ ctl set ludicrous 2>/dev/null && fail "unknown profile accepted"
 [[ $(wc -l <"$FAKE_RYZENADJ_LOG") == "$calls" ]] || fail "unknown profile applied"
 
 echo "== manual mode survives a restart"
+calls=$(wc -l <"$FAKE_RYZENADJ_LOG")
 stop_daemon
 start_daemon
-expect_last "$TURBO"
+for _ in $(seq 50); do
+  (($(wc -l <"$FAKE_RYZENADJ_LOG") > calls)) && break
+  sleep 0.1
+done
+(($(wc -l <"$FAKE_RYZENADJ_LOG") > calls)) || fail "no apply after restart"
+wait_last "$TURBO"
 
 echo "== auto follows AC unplug and replug"
 ctl auto >/dev/null
-expect_last "$BALANCED"
+wait_last "$BALANCED"
 echo 0 >"$work/power/AC/online"
 wait_last "$SILENT"
 echo 1 >"$work/power/AC/online"
@@ -111,7 +116,7 @@ ctl reload 2>/dev/null && fail "bad reload accepted"
 cp "$work/good.toml" "$work/config.toml"
 ctl reload >/dev/null
 ctl reapply >/dev/null
-expect_last "$BALANCED"
+wait_last "$BALANCED"
 
 echo "== no SoC flags were ever sent"
 grep -q vrmsoc "$FAKE_RYZENADJ_LOG" && fail "SoC flags sent"

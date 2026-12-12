@@ -92,8 +92,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 print!("{}", output::status(&s, show_info, output::now_unix()));
             }
             // A failed apply after a command the user just gave is an error.
+            // While an apply is pending, last_apply is the previous one.
             match s.last_apply.and_then(|a| a.error) {
-                Some(e) if !show_info => {
+                Some(e) if !show_info && !s.apply_pending => {
                     eprintln!("error: applying the profile failed: {e}");
                     Ok(ExitCode::FAILURE)
                 }

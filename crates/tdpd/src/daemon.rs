@@ -22,6 +22,10 @@ const RESUME_FOLLOWUP: Duration = Duration::from_secs(10);
 /// `ryzenadj --info` results are reused for this long, so clients cannot make
 /// the daemon run ryzenadj as root on every request.
 const INFO_CACHE: Duration = Duration::from_secs(5);
+/// Client requests run ryzenadj at most this often. Requests that come
+/// sooner are applied on a later tick, so a client looping `tdpctl reapply`
+/// cannot hammer the SMU.
+const MIN_REQUEST_APPLY_GAP: Duration = Duration::from_secs(2);
 
 pub struct Daemon {
     config_path: PathBuf,
@@ -37,6 +41,8 @@ pub struct Daemon {
     last_apply_at: Option<Instant>,
     resume_followup_at: Option<Instant>,
     info_cache: Option<(Instant, Result<Info, String>)>,
+    /// Reason of a client request whose apply was deferred.
+    pending_apply: Option<String>,
 }
 
 impl Daemon {
@@ -67,6 +73,7 @@ impl Daemon {
             last_apply_at: None,
             resume_followup_at: None,
             info_cache: None,
+            pending_apply: None,
         })
     }
 
@@ -88,6 +95,11 @@ impl Daemon {
             .last_apply_at
             .is_none_or(|t| now.duration_since(t) >= interval);
         let followup_due = self.resume_followup_at.is_some_and(|t| now >= t);
+        let pending = if self.too_soon(now) {
+            None
+        } else {
+            self.pending_apply.clone()
+        };
         let reason = if resumed {
             self.resume_followup_at = Some(now + RESUME_FOLLOWUP);
             "resume"
@@ -96,6 +108,8 @@ impl Daemon {
         } else if followup_due {
             self.resume_followup_at = None;
             "resume follow-up"
+        } else if let Some(r) = &pending {
+            r
         } else if due {
             "periodic"
         } else {
@@ -119,16 +133,16 @@ impl Daemon {
                     ));
                 }
                 self.set_state(ModeState::manual(profile));
-                self.apply("manual", now);
+                self.request_apply("manual", now);
                 Response::Status(self.status(false, now))
             }
             Request::Auto => {
                 self.set_state(ModeState::auto());
-                self.apply("auto", now);
+                self.request_apply("auto", now);
                 Response::Status(self.status(false, now))
             }
             Request::Reapply => {
-                self.apply("requested", now);
+                self.request_apply("requested", now);
                 Response::Status(self.status(false, now))
             }
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
@@ -140,7 +154,7 @@ impl Daemon {
                     }
                     self.set_state(st);
                     log::info!("config reloaded");
-                    self.apply("reload", now);
+                    self.request_apply("reload", now);
                     Response::Status(self.status(false, now))
                 }
                 Err(e) => {
@@ -162,6 +176,20 @@ impl Daemon {
 
     fn target(&self) -> &str {
         self.state.target(&self.cfg.daemon, self.on_ac)
+    }
+
+    fn too_soon(&self, now: Instant) -> bool {
+        self.last_apply_at
+            .is_some_and(|t| now.duration_since(t) < MIN_REQUEST_APPLY_GAP)
+    }
+
+    /// Applies now, or defers to a later tick if the last apply was too recent.
+    fn request_apply(&mut self, reason: &str, now: Instant) {
+        if self.too_soon(now) {
+            self.pending_apply = Some(reason.to_string());
+        } else {
+            self.apply(reason, now);
+        }
     }
 
     fn apply(&mut self, reason: &str, now: Instant) {
@@ -187,6 +215,7 @@ impl Daemon {
         self.last_apply_at = Some(now);
         // Live values read before this apply are out of date.
         self.info_cache = None;
+        self.pending_apply = None;
     }
 
     fn status(&mut self, with_info: bool, now: Instant) -> Status {
@@ -206,6 +235,7 @@ impl Daemon {
             cpu_class: self.cpu.class,
             dry_run: self.dry_run,
             last_apply: self.last_apply.clone(),
+            apply_pending: self.pending_apply.is_some(),
             info,
             info_error,
         }
@@ -472,19 +502,50 @@ mod tests {
             Request::Set {
                 profile: "turbo".into(),
             },
-            t0,
+            t0 + Duration::from_secs(2),
         ));
         assert_eq!((s.mode, s.active_profile.as_str()), (Mode::Manual, "turbo"));
-        d.tick(t0 + Duration::from_secs(2), Some(false), S0);
+        d.tick(t0 + Duration::from_secs(4), Some(false), S0);
         assert_eq!(env.mock.take(), [BALANCED, TURBO, TURBO]);
 
         let mut d = env.daemon().unwrap();
         d.start(t0, Some(false), S0);
         assert_eq!(env.mock.take(), [TURBO], "state.json restored");
 
-        let s = status(d.handle(Request::Auto, t0));
+        let s = status(d.handle(Request::Auto, t0 + Duration::from_secs(2)));
         assert_eq!((s.mode, s.active_profile.as_str()), (Mode::Auto, "silent"));
         assert_eq!(env.mock.take(), [SILENT]);
+    }
+
+    #[test]
+    fn rapid_requests_are_deferred_and_coalesced() {
+        let env = Env::new("rapid");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        d.start(t0, Some(true), S0);
+        env.mock.take();
+
+        let set = |profile: &str| Request::Set {
+            profile: profile.into(),
+        };
+        assert!(!status(d.handle(set("turbo"), ms(2000))).apply_pending);
+        assert_eq!(env.mock.take(), [TURBO]);
+
+        let s = status(d.handle(set("silent"), ms(2500)));
+        assert!(s.apply_pending);
+        assert_eq!(s.active_profile, "silent");
+        d.handle(Request::Reapply, ms(3000));
+        d.handle(set("silent"), ms(3500));
+        assert!(env.mock.take().is_empty(), "nothing applied within 2 s");
+
+        d.tick(ms(3900), Some(true), S0);
+        assert!(env.mock.take().is_empty(), "tick still too soon");
+        d.tick(ms(4000), Some(true), S0);
+        assert_eq!(env.mock.take(), [SILENT], "one deferred apply");
+        assert!(!status(d.handle(Request::Status { info: false }, ms(4000))).apply_pending);
+        d.tick(ms(6000), Some(true), S0);
+        assert!(env.mock.take().is_empty(), "nothing left pending");
     }
 
     #[test]
@@ -511,6 +572,7 @@ mod tests {
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
         d.start(t0, Some(true), S0);
+        let t0 = t0 + Duration::from_secs(2);
         d.handle(
             Request::Set {
                 profile: "turbo".into(),
@@ -518,6 +580,7 @@ mod tests {
             t0,
         );
         env.mock.take();
+        let t0 = t0 + Duration::from_secs(2);
 
         let path = env.dir.join("config.toml");
         std::fs::write(
