@@ -18,7 +18,7 @@
 
 ---
 
-Manage power and thermal limits on AMD Ryzen laptops through a background daemon, CLI, and system tray. Profiles are validated per CPU class and reapplied automatically after sleep, charger changes, and firmware resets.
+Manage power and thermal limits on AMD Ryzen mobile APUs through a background daemon, CLI, and system tray. Profiles are validated per CPU class and reapplied automatically after sleep, charger changes, and firmware resets.
 
 ## Install
 
