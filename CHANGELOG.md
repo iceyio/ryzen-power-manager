@@ -17,6 +17,17 @@ All notable changes to this project are documented here. The format follows
 - `ryzenadj` calls are killed after 10 s instead of blocking the daemon.
 - The daemon reapplies the profile once more 10 s after a resume, for firmware
   that resets the limits shortly after waking.
+- Client commands run `ryzenadj` at most once every 2 s; quicker ones are
+  applied on the next tick and reported as pending.
+- Each socket client is served on its own thread, so a stalled client cannot
+  block the others.
+- Successful periodic reapplies are logged at debug level.
+- The tray says "Daemon unavailable" instead of "Daemon not running" and shows
+  rejected requests as an error line.
+
+### Fixed
+
+- `tdpctl status` no longer shows live values from before the last apply.
 
 ## [0.1.0]
 

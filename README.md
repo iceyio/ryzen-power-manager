@@ -188,6 +188,9 @@ type `Mains` (barrel) or `USB` (USB-C PD). Peripheral supplies
 `status` decides (`Discharging` means battery).
 
 Each `ryzenadj` call is killed after 10 s and reported as a failed apply.
+Client commands (`set`, `auto`, `reapply`, `reload`) run `ryzenadj` at most
+once every 2 s; a quicker one is applied on the next tick, and `tdpctl status`
+shows it as pending.
 
 **Protocol.** One JSON request per line on the socket, one JSON reply line
 back: `{"cmd":"status"}`, `{"cmd":"list"}`, `{"cmd":"set","profile":"turbo"}`,
