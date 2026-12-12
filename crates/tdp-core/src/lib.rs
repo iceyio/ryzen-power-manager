@@ -19,3 +19,10 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/ryzen-tdp-manager/config.toml";
 pub const DEFAULT_SOCKET_PATH: &str = "/run/ryzen-tdp-manager/tdpd.sock";
 pub const DEFAULT_STATE_DIR: &str = "/var/lib/ryzen-tdp-manager";
 pub const DEFAULT_RYZENADJ: &str = "ryzenadj";
+
+/// Seconds since the Unix epoch (0 if the clock is before 1970).
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}

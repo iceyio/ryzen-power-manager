@@ -3,14 +3,7 @@
 use crate::DetectReport;
 use std::fmt::Write;
 use tdp_core::ipc::{ProfileSummary, Status};
-use tdp_core::mode::Mode;
 use tdp_core::ryzenadj::SUMMARY_ROWS;
-
-pub fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
 
 pub fn status(s: &Status, with_info: bool, now: u64) -> String {
     let mut o = String::new();
@@ -19,12 +12,8 @@ pub fn status(s: &Status, with_info: bool, now: u64) -> String {
         Some(false) => "on battery",
         None => "no AC adapter found",
     };
-    let mode = match s.mode {
-        Mode::Auto => "auto",
-        Mode::Manual => "manual",
-    };
     let _ = writeln!(o, "Profile:    {}", s.active_profile);
-    let _ = writeln!(o, "Mode:       {mode} ({power})");
+    let _ = writeln!(o, "Mode:       {} ({power})", s.mode);
     let _ = writeln!(o, "CPU:        {} [{}]", s.cpu_model, s.cpu_class);
     if let Some(a) = &s.last_apply {
         let ago = now.saturating_sub(a.at_unix);
@@ -112,6 +101,7 @@ mod tests {
     use super::*;
     use tdp_core::cpu::CpuClass;
     use tdp_core::ipc::ApplyRecord;
+    use tdp_core::mode::Mode;
     use tdp_core::ryzenadj::Info;
 
     fn sample() -> Status {

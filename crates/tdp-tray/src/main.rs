@@ -50,16 +50,12 @@ impl View {
     fn summary(&self) -> String {
         match self {
             Self::Running { status, .. } => {
-                let mode = match status.mode {
-                    Mode::Auto => "auto",
-                    Mode::Manual => "manual",
-                };
                 let power = match status.on_ac {
                     Some(true) => ", AC",
                     Some(false) => ", battery",
                     None => "",
                 };
-                format!("{} ({mode}{power})", status.active_profile)
+                format!("{} ({}{power})", status.active_profile, status.mode)
             }
             Self::Unavailable(_) => "Daemon unavailable".into(),
         }
