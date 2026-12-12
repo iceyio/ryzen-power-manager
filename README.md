@@ -23,13 +23,34 @@ root-owned config, never send raw wattages.
 
 ## Install
 
-### Arch Linux (AUR)
+### Arch Linux
+
+You need [`ryzenadj`](https://aur.archlinux.org/packages/ryzenadj) from the
+AUR first (for example `yay -S ryzenadj`). Then download the installer, read
+it, and run it as your normal user:
 
 ```sh
-yay -S ryzen-tdp-manager   # once published to the AUR
+curl -fLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
+less install.sh
+bash install.sh
 ```
 
-### Manual
+It installs the prebuilt package from the latest
+[release](https://github.com/isaiah76/ryzen-tdp-manager/releases) with
+`pacman`, adds you to the `tdp` group, checks that `ryzenadj` can reach the
+SMU (and offers to add `iomem=relaxed` to GRUB if not), and starts `tdpd`.
+Log out and back in afterwards so the group applies, then run `tdpctl status`.
+
+To build the package yourself instead: `cd packaging && makepkg -si`.
+
+Uninstall:
+
+```sh
+sudo systemctl disable --now tdpd.service
+sudo pacman -R ryzen-tdp-manager
+```
+
+### Other distributions
 
 Requires Rust (stable) and `ryzenadj` in `PATH`.
 
@@ -42,16 +63,9 @@ sudo install -Dm644 packaging/config.toml /etc/ryzen-tdp-manager/config.toml
 sudo install -Dm644 packaging/tdp-tray.desktop /etc/xdg/autostart/tdp-tray.desktop
 sudo systemd-sysusers
 sudo systemctl daemon-reload
-```
-
-### Setup
-
-```sh
-tdpctl detect                       # is this CPU supported, and what are its limits?
-tdpctl check-config                 # does the config fit those limits?
-sudo usermod -aG tdp "$USER"        # then log out and back in
+tdpctl detect && tdpctl check-config  # is this CPU and config supported?
+sudo usermod -aG tdp "$USER"          # then log out and back in
 sudo systemctl enable --now tdpd.service
-tdpctl status
 ```
 
 If `tdpctl status` reports that applying or `--info` failed, see
@@ -237,7 +251,13 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build && tests/smoke.sh   # end-to-end with a fake ryzenadj
+tests/install-grub.sh           # install.sh's GRUB edit
 ```
+
+Releases: bump the version in `Cargo.toml` and `packaging/PKGBUILD`, date the
+CHANGELOG entry, and push a `vX.Y.Z` tag. The release workflow builds the
+package in an Arch container and attaches it and `install.sh` to a GitHub
+release.
 
 Run the daemon unprivileged against the fake `ryzenadj`:
 
