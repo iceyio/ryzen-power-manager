@@ -4,26 +4,50 @@ use std::path::Path;
 
 pub const SYSFS_POWER_SUPPLY: &str = "/sys/class/power_supply";
 
-/// `Some(true)` if any `Mains` supply under `root` is online, `Some(false)` if
-/// Mains supplies exist but none is online, `None` if there are none.
+/// Whether the system runs on external power.
+///
+/// Adapters are supplies of type `Mains` (barrel chargers) or `USB` (USB-C
+/// PD, e.g. `ucsi-source-psy-*`). Supplies with `scope` = `Device` belong to
+/// peripherals and are ignored.
+///
+/// `Some(true)` if any adapter is online, `Some(false)` if adapters exist but
+/// none is online. Without adapter entries, falls back to the system battery's
+/// `status` (`Discharging` means battery). `None` if neither tells.
 pub fn ac_online(root: &Path) -> Option<bool> {
     let read = |p: &Path| {
         std::fs::read_to_string(p)
             .map(|s| s.trim().to_string())
             .ok()
     };
-    let mut found = false;
+    let mut adapter_found = false;
+    let mut battery_says = None;
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let dir = entry.path();
-        if read(&dir.join("type")).as_deref() != Some("Mains") {
+        if read(&dir.join("scope")).as_deref() == Some("Device") {
             continue;
         }
-        found = true;
-        if read(&dir.join("online")).as_deref() == Some("1") {
-            return Some(true);
+        match read(&dir.join("type")).as_deref() {
+            Some("Mains" | "USB") => {
+                adapter_found = true;
+                if read(&dir.join("online")).as_deref() == Some("1") {
+                    return Some(true);
+                }
+            }
+            Some("Battery") => match read(&dir.join("status")).as_deref() {
+                Some("Discharging") => battery_says = Some(false),
+                Some("Charging" | "Full" | "Not charging") => {
+                    battery_says = battery_says.or(Some(true))
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
-    found.then_some(false)
+    if adapter_found {
+        Some(false)
+    } else {
+        battery_says
+    }
 }
 
 #[cfg(test)]
@@ -32,32 +56,97 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    fn supply_root(name: &str, supplies: &[(&str, &str, &str)]) -> PathBuf {
+    type Supply<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+
+    fn supply_root(name: &str, supplies: &[Supply]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("tdp-power-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for (dir, kind, online) in supplies {
+        fs::create_dir_all(&root).unwrap();
+        for (dir, files) in supplies {
             let d = root.join(dir);
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("type"), format!("{kind}\n")).unwrap();
-            fs::write(d.join("online"), format!("{online}\n")).unwrap();
+            for (file, value) in *files {
+                fs::write(d.join(file), format!("{value}\n")).unwrap();
+            }
         }
-        fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    const BAT_DISCHARGING: Supply = ("BAT0", &[("type", "Battery"), ("status", "Discharging")]);
+    const BAT_CHARGING: Supply = ("BAT0", &[("type", "Battery"), ("status", "Charging")]);
+
+    fn mains(online: &str) -> Supply<'_> {
+        match online {
+            "1" => ("AC", &[("type", "Mains"), ("online", "1")]),
+            _ => ("AC", &[("type", "Mains"), ("online", "0")]),
+        }
     }
 
     #[test]
     fn detects_ac_state() {
-        let on = supply_root("on", &[("AC", "Mains", "1"), ("BAT0", "Battery", "1")]);
-        assert_eq!(ac_online(&on), Some(true));
-        let off = supply_root("off", &[("AC", "Mains", "0"), ("BAT0", "Battery", "1")]);
-        assert_eq!(ac_online(&off), Some(false));
-        let none = supply_root("none", &[("BAT0", "Battery", "1")]);
-        assert_eq!(ac_online(&none), None);
-        let two = supply_root("two", &[("ADP0", "Mains", "0"), ("ADP1", "Mains", "1")]);
-        assert_eq!(ac_online(&two), Some(true));
-        assert_eq!(ac_online(Path::new("/nonexistent/power")), None);
-        for d in [on, off, none, two] {
-            fs::remove_dir_all(d).unwrap();
+        let cases: &[(&str, &[Supply], Option<bool>)] = &[
+            ("mains-on", &[mains("1"), BAT_DISCHARGING], Some(true)),
+            ("mains-off", &[mains("0"), BAT_CHARGING], Some(false)),
+            (
+                "two-mains",
+                &[
+                    ("ADP0", &[("type", "Mains"), ("online", "0")]),
+                    ("ADP1", &[("type", "Mains"), ("online", "1")]),
+                ],
+                Some(true),
+            ),
+            (
+                "usb-c-on",
+                &[
+                    mains("0"),
+                    (
+                        "ucsi-source-psy-USBC000:001",
+                        &[("type", "USB"), ("online", "1")],
+                    ),
+                ],
+                Some(true),
+            ),
+            (
+                "usb-c-only-off",
+                &[
+                    (
+                        "ucsi-source-psy-USBC000:001",
+                        &[("type", "USB"), ("online", "0")],
+                    ),
+                    BAT_CHARGING,
+                ],
+                Some(false),
+            ),
+            (
+                "peripheral-ignored",
+                &[
+                    mains("0"),
+                    (
+                        "hid-mouse",
+                        &[("type", "USB"), ("scope", "Device"), ("online", "1")],
+                    ),
+                ],
+                Some(false),
+            ),
+            ("battery-discharging", &[BAT_DISCHARGING], Some(false)),
+            ("battery-charging", &[BAT_CHARGING], Some(true)),
+            (
+                "battery-full",
+                &[("BAT0", &[("type", "Battery"), ("status", "Full")])],
+                Some(true),
+            ),
+            (
+                "battery-unknown",
+                &[("BAT0", &[("type", "Battery"), ("status", "Unknown")])],
+                None,
+            ),
+            ("empty", &[], None),
+        ];
+        for (name, supplies, want) in cases {
+            let root = supply_root(name, supplies);
+            assert_eq!(ac_online(&root), *want, "{name}");
+            fs::remove_dir_all(root).unwrap();
         }
+        assert_eq!(ac_online(Path::new("/nonexistent/power")), None);
     }
 }
