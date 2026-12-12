@@ -179,12 +179,22 @@ flowchart LR
 | `crates/tdp-tray` | StatusNotifierItem tray (`ksni`). |
 
 The daemon reapplies the active profile when the AC state changes, after a
-resume (detected as a jump in `CLOCK_BOOTTIME − CLOCK_MONOTONIC`), and every
-`reapply_interval_secs`.
+resume (detected as a jump in `CLOCK_BOOTTIME − CLOCK_MONOTONIC`) and once
+more 10 s later, and every `reapply_interval_secs`.
+
+**AC detection.** A charger is any supply in `/sys/class/power_supply` of
+type `Mains` (barrel) or `USB` (USB-C PD). Peripheral supplies
+(`scope=Device`) are ignored. Without any charger entry, the system battery's
+`status` decides (`Discharging` means battery).
+
+Each `ryzenadj` call is killed after 10 s and reported as a failed apply.
 
 **Protocol.** One JSON request per line on the socket, one JSON reply line
 back: `{"cmd":"status"}`, `{"cmd":"list"}`, `{"cmd":"set","profile":"turbo"}`,
-`{"cmd":"auto"}`, `{"cmd":"reapply"}`, `{"cmd":"reload"}`.
+`{"cmd":"auto"}`, `{"cmd":"reapply"}`, `{"cmd":"reload"}`. Live
+`ryzenadj --info` values are only included with `{"cmd":"status","info":true}`
+(as `tdpctl status` sends), and the daemon reuses them for 5 s, so polling
+clients such as the tray never make it run `ryzenadj` as root.
 
 ## Troubleshooting
 
@@ -198,7 +208,8 @@ may still apply while `--info` stays unavailable.
 
 **Limits keep resetting.** Some firmware and embedded controllers reset the
 limits periodically or on power events. The daemon reapplies on AC changes,
-resume and every `reapply_interval_secs`; lower the interval (minimum 30 s)
+on resume and again 10 s after it, and every `reapply_interval_secs`; lower
+the interval (minimum 30 s)
 if your firmware resets faster. Check `journalctl -u tdpd` for apply errors.
 
 **`daemon not running`.** `sudo systemctl enable --now tdpd.service`, then
