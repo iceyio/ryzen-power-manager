@@ -22,14 +22,18 @@ Manage power and thermal limits on AMD Ryzen mobile APUs through a background da
 
 ## Install
 
-On Arch Linux, install [`ryzenadj`](https://aur.archlinux.org/packages/ryzenadj) from the AUR first (for example `yay -S ryzenadj`), then run the release installer as your normal user:
+Install ryzenadj first:
+
+```sh
+yay -S ryzenadj
+```
+
+Run Installer:
 
 ```sh
 curl -fLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
 bash install.sh
 ```
-
-The installer downloads and installs the latest [release package](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest) with `pacman`, adds your user to the `tdp` group, checks SMU access (offering to add `iomem=relaxed` to GRUB if needed), and starts `tdpd`. Log out and back in for the group change to take effect, then check `tdpctl status`.
 
 <details>
 <summary>Build from source, other distributions, or uninstall</summary>
@@ -74,10 +78,6 @@ tdpctl detect              # CPU class and envelope (no daemon needed)
 tdpctl check-config [PATH] # validate a config (no daemon needed)
 ```
 
-Pass `--json` to any command for machine-readable output.
-
-In `auto` mode, `tdpd` follows `ac_profile` on external power and `battery_profile` on battery; `tdpctl set` switches to `manual` mode and pins the chosen profile across restarts (`/var/lib/ryzen-tdp-manager/state.json`) until `tdpctl auto`.
-
 `tdp-tray` starts automatically on desktops that support XDG autostart and provides a StatusNotifierItem menu for switching profiles or toggling auto mode. Compositors and window managers that ignore XDG autostart (such as Hyprland, Sway, i3, or MangoWC) should launch `tdp-tray` from their startup config (e.g. `exec-once = tdp-tray`).
 
 ## Configuration
@@ -109,34 +109,34 @@ temp_c = 90                  # temperature target (Tctl)
 # soc_max_current_a = 15     # optional SoC EDC, needs allow_soc_limits
 ```
 
-| Key | Meaning |
-| --- | --- |
-| `reapply_interval_secs` | Periodic reapply interval (minimum 30 s). |
-| `ac_profile`, `battery_profile` | Profiles used in `auto` mode; both must exist. |
-| `default_mode` | `auto` or `manual` (pins `ac_profile`), used only before state is saved. |
-| `allow_soc_limits` | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail. |
-| `force` | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden. |
-| `[envelope]` | Overrides any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`. |
-| `stapm_w`, `slow_w`, `fast_w` | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope. |
-| `temp_c` | Whole-number °C within the envelope (hard ceiling 105 °C). |
-| `vrm_current_a`, `vrm_max_current_a` | Optional VDD current limits in amps; only sent when set. |
+| Key                                  | Meaning                                                                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `reapply_interval_secs`              | Periodic reapply interval (minimum 30 s).                                                                                      |
+| `ac_profile`, `battery_profile`      | Profiles used in `auto` mode; both must exist.                                                                                 |
+| `default_mode`                       | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                       |
+| `allow_soc_limits`                   | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail.                                     |
+| `force`                              | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden.                                              |
+| `[envelope]`                         | Overrides any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`. |
+| `stapm_w`, `slow_w`, `fast_w`        | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope.                                          |
+| `temp_c`                             | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                     |
+| `vrm_current_a`, `vrm_max_current_a` | Optional VDD current limits in amps; only sent when set.                                                                       |
 
 **Default profiles** (U class, e.g. Ryzen 5 3500U):
 
-| Profile | STAPM / slow / fast | Temp | Notes |
-| --- | --- | --- | --- |
-| `silent` | 8 / 8 / 10 W | 80 °C | Quiet, longer battery life |
-| `balanced` | 15 / 15 / 20 W | 90 °C | Stock-like for a 15 W chip |
-| `performance` | 20 / 22 / 25 W | 90 °C | Above stock |
-| `turbo` | 25 / 25 / 30 W | 90 °C | Well above stock; watch temperatures |
+| Profile       | STAPM / slow / fast | Temp  | Notes                                |
+| ------------- | ------------------- | ----- | ------------------------------------ |
+| `silent`      | 8 / 8 / 10 W        | 80 °C | Quiet, longer battery life           |
+| `balanced`    | 15 / 15 / 20 W      | 90 °C | Stock-like for a 15 W chip           |
+| `performance` | 20 / 22 / 25 W      | 90 °C | Above stock                          |
+| `turbo`       | 25 / 25 / 30 W      | 90 °C | Well above stock; watch temperatures |
 
 **CPU classes and default envelopes** (detected from `/proc/cpuinfo`; desktop/unknown CPUs require `force = true`):
 
-| Class | Matches | STAPM | Fast PPT max | Temp | VDD / SoC current max |
-| --- | --- | --- | --- | --- | --- |
-| U | `…U`, `…C`, other `Ryzen AI` | 6–25 W | 30 W | 60–95 °C | 70 / 20 A |
-| H | `…H`, `…HS`, `Ryzen AI Max` | 6–45 W | 54 W | 60–95 °C | 120 / 30 A |
-| HX | `…HX`, `Ryzen AI 9 HX …` | 6–55 W | 75 W | 60–95 °C | 160 / 40 A |
+| Class | Matches                      | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
+| ----- | ---------------------------- | ------ | ------------ | -------- | --------------------- |
+| U     | `…U`, `…C`, other `Ryzen AI` | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
+| H     | `…H`, `…HS`, `Ryzen AI Max`  | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
+| HX    | `…HX`, `Ryzen AI 9 HX …`     | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
 
 ## Architecture
 
@@ -155,11 +155,11 @@ flowchart LR
     d -- argv, no shell --> ra[ryzenadj] --> smu[SMU]
 ```
 
-| Crate | Role |
-| --- | --- |
+| Crate             | Role                                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/tdp-core` | CPU detection, envelopes, config/validation, `ryzenadj` argv builder and `--info` parser, `Backend` trait, IPC types, AC and resume helpers. |
-| `crates/tdpd` | Root daemon: Unix socket server, event loop, and state persistence. |
-| `crates/tdpctl` | Command-line client. |
-| `crates/tdp-tray` | StatusNotifierItem system tray (`ksni`). |
+| `crates/tdpd`     | Root daemon: Unix socket server, event loop, and state persistence.                                                                          |
+| `crates/tdpctl`   | Command-line client.                                                                                                                         |
+| `crates/tdp-tray` | StatusNotifierItem system tray (`ksni`).                                                                                                     |
 
 `tdpd` reapplies the active profile on AC changes, on resume (`CLOCK_BOOTTIME − CLOCK_MONOTONIC` jump) and again 10 s later, and every `reapply_interval_secs`. External power is detected from `/sys/class/power_supply` entries of type `Mains`, `USB`, or `USB_*` (ignoring `scope=Device` peripherals), falling back to system battery status if no charger entry exists. Each `ryzenadj` call times out after 10 s, client apply requests are rate-limited to once every 2 s, and live `ryzenadj --info` reads are opt-in (`{"cmd":"status","info":true}`) and cached for 5 s.
