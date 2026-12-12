@@ -201,6 +201,8 @@ impl Daemon {
         );
         let result = self.backend.apply(&args);
         match &result {
+            // Periodic applies succeed every minute; keep them out of the journal.
+            Ok(()) if reason == "periodic" => log::debug!("applied '{name}' ({reason})"),
             Ok(()) => log::info!("applied '{name}' ({reason})"),
             Err(e) => log::error!("applying '{name}' ({reason}) failed: {e}"),
         }
