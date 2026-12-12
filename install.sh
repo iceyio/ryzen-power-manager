@@ -49,22 +49,26 @@ smu_access_help() {
   fi
   echo "ryzenadj needs SMU access to read live values (and, on some chips, to apply limits)."
   echo "Adding iomem=relaxed lets root map more physical memory through /dev/mem."
-  local answer
-  read -rp "Add iomem=relaxed to GRUB now? [y/N] " answer </dev/tty
+  local answer=n
+  if (: </dev/tty) 2>/dev/null; then
+    read -rp "Add iomem=relaxed to GRUB now? [y/N] " answer </dev/tty || answer=n
+  fi
   if [[ $answer != [yY]* ]]; then
     warn "$manual"
     return
   fi
   local tmp
   tmp=$(mktemp)
-  cp /etc/default/grub "$tmp"
+  sudo cat /etc/default/grub >"$tmp"
   if ! add_iomem_param "$tmp"; then
     rm -f "$tmp"
     warn "Could not edit GRUB_CMDLINE_LINUX_DEFAULT automatically. $manual"
     return
   fi
-  sudo cp /etc/default/grub /etc/default/grub.before-iomem
-  sudo install -m644 "$tmp" /etc/default/grub
+  if [[ ! -e /etc/default/grub.before-iomem ]]; then
+    sudo cp -p /etc/default/grub /etc/default/grub.before-iomem
+  fi
+  sudo cp "$tmp" /etc/default/grub
   rm -f "$tmp"
   sudo grub-mkconfig -o /boot/grub/grub.cfg
   say "Added iomem=relaxed (backup: /etc/default/grub.before-iomem)."
