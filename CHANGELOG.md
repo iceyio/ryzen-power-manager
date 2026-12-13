@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
+### Changed
+
+- `tdp-tray`: replaced generic symbolic theme icon with custom embedded CPU
+  chip icons (`24×24`, `32×32`, `64×64`) colored by active profile tier
+  (`silent`, `balanced`, `performance`, `turbo`, and `warning`), plus a `256×256`
+  desktop/autostart icon installed to `hicolor`.
+- `tdp-tray`: simplified the dropdown menu to wattage-sorted profile radio
+  buttons, an `Auto (AC / Battery)` radio toggle (graying out and disabling
+  profile selection while Auto is enabled), and `Quit`.
+- `tdp-tray`: enabled `MENU_ON_ACTIVATE` for single-click menu opening, enriched
+  the hover tooltip with active limits/mode/CPU details, and added a
+  `Retry Connection` action when the daemon is unavailable.
+
 ## [0.1.2] - 2026-12-12
 
 ### Fixed
@@ -68,7 +83,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.3
 [0.1.2]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.2
 [0.1.1]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.1
 [0.1.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.0
