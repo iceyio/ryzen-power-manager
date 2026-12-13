@@ -41,6 +41,7 @@ package() {
   install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-tdp-manager.conf"
   install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-tdp-manager/config.toml"
   install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
+  install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

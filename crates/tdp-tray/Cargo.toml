@@ -14,3 +14,4 @@ env_logger.workspace = true
 clap.workspace = true
 ksni.workspace = true
 log.workspace = true
+png.workspace = true

@@ -56,6 +56,7 @@ sudo install -Dm644 packaging/tdpd.service /usr/lib/systemd/system/tdpd.service
 sudo install -Dm644 packaging/tdp.sysusers /usr/lib/sysusers.d/ryzen-tdp-manager.conf
 sudo install -Dm644 packaging/config.toml /etc/ryzen-tdp-manager/config.toml
 sudo install -Dm644 packaging/tdp-tray.desktop /etc/xdg/autostart/tdp-tray.desktop
+sudo install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png /usr/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png
 sudo systemd-sysusers
 sudo systemctl daemon-reload
 tdpctl detect && tdpctl check-config

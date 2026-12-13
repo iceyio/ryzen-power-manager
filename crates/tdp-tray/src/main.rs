@@ -1,10 +1,13 @@
 //! tdp-tray: StatusNotifierItem tray for tdpd. Polls the daemon and lets the
 //! user pick a profile or return to auto mode.
 
+mod icons;
+
 use clap::Parser;
+use icons::{IconKind, classify_profile, menu_png, tray_pixmaps};
 use ksni::MenuItem;
 use ksni::blocking::TrayMethods;
-use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
+use ksni::menu::{Disposition, RadioGroup, RadioItem, StandardItem};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,10 +50,20 @@ impl View {
 
     fn fetch_profiles(socket: &std::path::Path, status: Status) -> Self {
         match ipc::call(socket, &Request::List) {
-            Ok(Response::Profiles { profiles }) => Self::Running {
-                status: Box::new(status),
-                profiles,
-            },
+            Ok(Response::Profiles { mut profiles }) => {
+                profiles.sort_by(|a, b| {
+                    (a.stapm_w, a.slow_w, a.fast_w, a.name.as_str()).cmp(&(
+                        b.stapm_w,
+                        b.slow_w,
+                        b.fast_w,
+                        b.name.as_str(),
+                    ))
+                });
+                Self::Running {
+                    status: Box::new(status),
+                    profiles,
+                }
+            }
             Ok(Response::Error { message }) => Self::Unavailable(message),
             Ok(_) => Self::Unavailable("unexpected reply from daemon".into()),
             Err(e) => Self::Unavailable(e.to_string()),
@@ -115,6 +128,16 @@ impl TdpTray {
         self.action_seq.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Re-queries the daemon status and profile list immediately.
+    fn refresh(&mut self) {
+        self.view = View::fetch(&self.socket);
+        if matches!(self.view, View::Running { .. }) {
+            self.error = None;
+            self.error_at = None;
+        }
+        self.action_seq.fetch_add(1, Ordering::AcqRel);
+    }
+
     fn apply_poll(&mut self, started_seq: u64, view: View, now: Instant) {
         if self.action_seq.load(Ordering::Acquire) != started_seq {
             return;
@@ -128,113 +151,330 @@ impl TdpTray {
             self.error_at = None;
         }
     }
+
+    fn icon_kind(&self) -> IconKind {
+        match &self.view {
+            View::Unavailable(_) => IconKind::Warning,
+            View::Running { status, profiles } => {
+                if status
+                    .last_apply
+                    .as_ref()
+                    .and_then(|a| a.error.as_ref())
+                    .is_some()
+                {
+                    IconKind::Warning
+                } else {
+                    let ordered = ordered_profiles(profiles);
+                    classify_profile(&status.active_profile, &ordered)
+                }
+            }
+        }
+    }
+
+    fn has_issue(&self) -> bool {
+        if self.error.is_some() {
+            return true;
+        }
+        match &self.view {
+            View::Unavailable(_) => true,
+            View::Running { status, .. } => status
+                .last_apply
+                .as_ref()
+                .and_then(|a| a.error.as_ref())
+                .is_some(),
+        }
+    }
 }
 
-fn label(text: impl Into<String>) -> MenuItem<TdpTray> {
+fn ordered_profiles(profiles: &[ProfileSummary]) -> Vec<&ProfileSummary> {
+    let mut ordered: Vec<&ProfileSummary> = profiles.iter().collect();
+    ordered.sort_by(|a, b| {
+        (a.stapm_w, a.slow_w, a.fast_w, a.name.as_str()).cmp(&(
+            b.stapm_w,
+            b.slow_w,
+            b.fast_w,
+            b.name.as_str(),
+        ))
+    });
+    ordered
+}
+
+/// Escapes `_` as `__` so `com.canonical.dbusmenu` does not treat underscores as mnemonics.
+fn escape_mnemonic(text: &str) -> String {
+    text.replace('_', "__")
+}
+
+/// Formats a profile slug into a human-friendly title while keeping uppercase acronyms intact.
+fn display_profile_name(name: &str) -> String {
+    let mut words = Vec::new();
+    for part in name.split(['_', '-', ' ']).filter(|s| !s.is_empty()) {
+        if part.chars().all(|c| !c.is_alphabetic() || c.is_uppercase()) {
+            words.push(part.to_string());
+        } else {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                let mut w = String::new();
+                for u in first.to_uppercase() {
+                    w.push(u);
+                }
+                w.push_str(&chars.as_str().to_lowercase());
+                words.push(w);
+            }
+        }
+    }
+    if words.is_empty() {
+        name.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Strips redundant integrated-GPU suffixes (e.g. `" w/ Radeon Vega Mobile Gfx"`).
+fn short_cpu_model(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let cut = [" w/ ", " with "]
+        .into_iter()
+        .filter_map(|pat| lower.find(pat))
+        .min();
+    match cut {
+        Some(idx) => model[..idx].trim().to_string(),
+        None => model.trim().to_string(),
+    }
+}
+
+/// Collapses whitespace/newlines to single spaces and truncates cleanly with an ellipsis.
+fn single_line_truncate(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let trimmed: String = prefix
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        format!("{trimmed}…")
+    } else {
+        prefix
+    }
+}
+
+fn format_profile_label(p: &ProfileSummary) -> String {
+    let title = display_profile_name(&p.name);
+    let raw = if p.stapm_w == p.fast_w {
+        format!("{title}  ·  {} W · {} °C", p.stapm_w, p.temp_c)
+    } else {
+        format!("{title}  ·  {}–{} W · {} °C", p.stapm_w, p.fast_w, p.temp_c)
+    };
+    escape_mnemonic(&raw)
+}
+
+fn format_mode_power(mode: Mode, on_ac: Option<bool>) -> String {
+    let mode_str = match mode {
+        Mode::Auto => "Auto",
+        Mode::Manual => "Manual",
+    };
+    match on_ac {
+        Some(true) => format!("{mode_str} · AC"),
+        Some(false) => format!("{mode_str} · Battery"),
+        None => mode_str.to_string(),
+    }
+}
+
+fn alert_item(text: impl Into<String>) -> MenuItem<TdpTray> {
     StandardItem {
-        label: text.into(),
+        label: escape_mnemonic(&text.into()),
         enabled: false,
+        icon_name: "dialog-warning".into(),
+        disposition: Disposition::Alert,
         ..Default::default()
     }
     .into()
 }
 
 impl ksni::Tray for TdpTray {
+    const MENU_ON_ACTIVATE: bool = true;
+
     fn id(&self) -> String {
         "ryzen-tdp-manager".into()
     }
 
+    fn category(&self) -> ksni::Category {
+        ksni::Category::Hardware
+    }
+
+    fn status(&self) -> ksni::Status {
+        if self.has_issue() {
+            ksni::Status::NeedsAttention
+        } else {
+            ksni::Status::Active
+        }
+    }
+
     fn title(&self) -> String {
-        format!("TDP: {}", self.view.summary())
+        format!("Ryzen TDP: {}", self.view.summary())
     }
 
     fn icon_name(&self) -> String {
-        match self.view {
-            View::Running { .. } => "power-profile-balanced-symbolic",
-            View::Unavailable(_) => "dialog-warning-symbolic",
-        }
-        .into()
+        String::new()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        tray_pixmaps(self.icon_kind())
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
+        let kind = self.icon_kind();
         let description = match &self.view {
-            View::Unavailable(e) => e.clone(),
-            View::Running { status, .. } => status
-                .last_apply
-                .as_ref()
-                .and_then(|a| a.error.clone())
-                .map_or_else(String::new, |e| format!("Last apply failed: {e}")),
+            View::Unavailable(e) => {
+                format!("Daemon unavailable: {}", single_line_truncate(e, 96))
+            }
+            View::Running { status, profiles } => {
+                let mut lines = Vec::new();
+                let name = display_profile_name(&status.active_profile);
+                if let Some(p) = profiles.iter().find(|p| p.name == status.active_profile) {
+                    lines.push(format!(
+                        "{name} ({}/{}/{} W · {} °C)",
+                        p.stapm_w, p.slow_w, p.fast_w, p.temp_c
+                    ));
+                } else {
+                    lines.push(name);
+                }
+                lines.push(format!(
+                    "Mode: {}",
+                    format_mode_power(status.mode, status.on_ac)
+                ));
+                lines.push(short_cpu_model(&status.cpu_model));
+                if status.dry_run {
+                    lines.push("Dry run: yes".into());
+                }
+                if status.apply_pending {
+                    lines.push("Applying profile…".into());
+                }
+                if let Some(e) = &self.error {
+                    lines.push(format!("Request failed: {}", single_line_truncate(e, 72)));
+                } else if let Some(e) = status.last_apply.as_ref().and_then(|a| a.error.as_ref()) {
+                    lines.push(format!(
+                        "Last apply failed: {}",
+                        single_line_truncate(e, 72)
+                    ));
+                }
+                lines.join("\n")
+            }
         };
         ksni::ToolTip {
-            title: self.title(),
+            title: "Ryzen TDP Manager".into(),
             description,
+            icon_pixmap: tray_pixmaps(kind),
             ..Default::default()
         }
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut items = vec![label(self.view.summary())];
         let (status, profiles) = match &self.view {
             View::Unavailable(e) => {
-                items.push(label(e.clone()));
-                items.push(MenuItem::Separator);
-                items.push(quit());
-                return items;
+                return vec![
+                    StandardItem {
+                        label: "Daemon Unavailable".into(),
+                        enabled: false,
+                        icon_data: menu_png(IconKind::Warning),
+                        ..Default::default()
+                    }
+                    .into(),
+                    StandardItem {
+                        label: escape_mnemonic(&single_line_truncate(e, 72)),
+                        enabled: false,
+                        disposition: Disposition::Warning,
+                        ..Default::default()
+                    }
+                    .into(),
+                    MenuItem::Separator,
+                    StandardItem {
+                        label: "Retry Connection".into(),
+                        icon_name: "view-refresh".into(),
+                        activate: Box::new(|this: &mut Self| this.refresh()),
+                        ..Default::default()
+                    }
+                    .into(),
+                    MenuItem::Separator,
+                    quit(),
+                ];
             }
             View::Running { status, profiles } => (status, profiles),
         };
+
+        let mut items: Vec<MenuItem<Self>> = Vec::new();
+
         if let Some(e) = &self.error {
-            items.push(label(format!("Request failed: {e}")));
+            items.push(alert_item(format!(
+                "Request failed: {}",
+                single_line_truncate(e, 64)
+            )));
         }
         if let Some(e) = status.last_apply.as_ref().and_then(|a| a.error.as_ref()) {
-            items.push(label(format!("Last apply failed: {e}")));
+            items.push(alert_item(format!(
+                "Last apply failed: {}",
+                single_line_truncate(e, 64)
+            )));
         }
-        items.push(MenuItem::Separator);
-        items.push(
-            RadioGroup {
-                selected: profiles.iter().position(|p| p.active).unwrap_or(0),
-                select: Box::new(|this: &mut Self, i| {
-                    let name = match &this.view {
-                        View::Running { profiles, .. } => profiles.get(i).map(|p| p.name.clone()),
-                        View::Unavailable(_) => None,
-                    };
-                    if let Some(profile) = name {
-                        this.send(Request::Set { profile });
-                    }
-                }),
-                options: profiles
-                    .iter()
-                    .map(|p| RadioItem {
-                        label: format!(
-                            "{}  ({}/{}/{} W, {} °C)",
-                            p.name, p.stapm_w, p.slow_w, p.fast_w, p.temp_c
-                        ),
-                        ..Default::default()
-                    })
-                    .collect(),
-            }
-            .into(),
-        );
+        if !items.is_empty() {
+            items.push(MenuItem::Separator);
+        }
+
         let auto = status.mode == Mode::Auto;
+        let ordered = ordered_profiles(profiles);
+        if !ordered.is_empty() {
+            items.push(
+                RadioGroup {
+                    selected: ordered.iter().position(|p| p.active).unwrap_or(0),
+                    select: Box::new(|this: &mut Self, i| {
+                        let name = match &this.view {
+                            View::Running { status, profiles } if status.mode != Mode::Auto => {
+                                ordered_profiles(profiles).get(i).map(|p| p.name.clone())
+                            }
+                            _ => None,
+                        };
+                        if let Some(profile) = name {
+                            this.send(Request::Set { profile });
+                        }
+                    }),
+                    options: ordered
+                        .iter()
+                        .map(|p| RadioItem {
+                            label: format_profile_label(p),
+                            enabled: !auto,
+                            ..Default::default()
+                        })
+                        .collect(),
+                }
+                .into(),
+            );
+            items.push(MenuItem::Separator);
+        }
+
         let active = status.active_profile.clone();
         items.push(
-            CheckmarkItem {
-                label: "Auto (AC/battery)".into(),
-                checked: auto,
-                // Unchecking auto pins the profile that is active now.
-                activate: Box::new(move |this: &mut Self| {
+            RadioGroup {
+                selected: usize::from(!auto),
+                select: Box::new(move |this: &mut Self, _| {
                     this.send(if auto {
                         Request::Set {
                             profile: active.clone(),
                         }
                     } else {
                         Request::Auto
-                    })
+                    });
                 }),
-                ..Default::default()
+                options: vec![RadioItem {
+                    label: "Auto (AC / Battery)".into(),
+                    enabled: true,
+                    ..Default::default()
+                }],
             }
             .into(),
         );
+
         items.push(MenuItem::Separator);
         items.push(quit());
         items
@@ -287,13 +527,14 @@ fn main() {
 mod tests {
     use super::*;
     use tdp_core::cpu::CpuClass;
+    use tdp_core::ipc::ApplyRecord;
 
     fn sample_status() -> Status {
         Status {
             mode: Mode::Auto,
             active_profile: "silent".into(),
             on_ac: Some(false),
-            cpu_model: "AMD Ryzen 5 3500U".into(),
+            cpu_model: "AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx".into(),
             cpu_class: CpuClass::U,
             dry_run: false,
             last_apply: None,
@@ -301,6 +542,44 @@ mod tests {
             apply_pending: false,
             info_error: None,
         }
+    }
+
+    fn sample_profiles() -> Vec<ProfileSummary> {
+        // Deliberately unsorted to verify wattage ordering.
+        vec![
+            ProfileSummary {
+                name: "turbo".into(),
+                stapm_w: 25,
+                slow_w: 25,
+                fast_w: 30,
+                temp_c: 90,
+                active: false,
+            },
+            ProfileSummary {
+                name: "silent".into(),
+                stapm_w: 8,
+                slow_w: 8,
+                fast_w: 10,
+                temp_c: 80,
+                active: true,
+            },
+            ProfileSummary {
+                name: "balanced".into(),
+                stapm_w: 15,
+                slow_w: 15,
+                fast_w: 20,
+                temp_c: 90,
+                active: false,
+            },
+            ProfileSummary {
+                name: "performance".into(),
+                stapm_w: 20,
+                slow_w: 22,
+                fast_w: 25,
+                temp_c: 90,
+                active: false,
+            },
+        ]
     }
 
     fn labels(tray: &TdpTray) -> Vec<String> {
@@ -325,6 +604,316 @@ mod tests {
     }
 
     #[test]
+    fn formatting_helpers_handle_underscores_cpu_suffix_and_truncation() {
+        assert_eq!(escape_mnemonic("my_profile_1"), "my__profile__1");
+        assert_eq!(display_profile_name("silent"), "Silent");
+        assert_eq!(display_profile_name("ultra_quiet"), "Ultra Quiet");
+        assert_eq!(display_profile_name("OC_boost"), "OC Boost");
+        assert_eq!(
+            short_cpu_model("AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx"),
+            "AMD Ryzen 5 PRO 3500U"
+        );
+        assert_eq!(
+            single_line_truncate("line one\n  line two   extra", 16),
+            "line one line t…"
+        );
+        assert_eq!(single_line_truncate("short", 16), "short");
+    }
+
+    #[test]
+    fn radio_group_sorts_profiles_by_wattage_and_selects_matching_profile() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixListener;
+        use tdp_core::ipc::{read_message, write_message};
+
+        let dir = std::env::temp_dir().join(format!("tdp-tray-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tdpd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let stream = stream.unwrap();
+                let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
+                req_tx.send(req.clone()).unwrap();
+                let resp = match req {
+                    Request::Set { profile } => {
+                        let mut s = sample_status();
+                        s.mode = Mode::Manual;
+                        s.active_profile = profile;
+                        Response::Status(s)
+                    }
+                    Request::List => Response::Profiles {
+                        profiles: sample_profiles(),
+                    },
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                write_message(&mut &stream, &resp).unwrap();
+            }
+        });
+
+        let mut manual = sample_status();
+        manual.mode = Mode::Manual;
+        let mut tray = TdpTray {
+            socket: sock,
+            view: View::Running {
+                status: Box::new(manual),
+                profiles: sample_profiles(),
+            },
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+
+        let menu = ksni::Tray::menu(&tray);
+        let group = menu
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::RadioGroup(g) => Some(g),
+                _ => None,
+            })
+            .expect("radio group present");
+
+        assert_eq!(group.selected, 0);
+        let option_labels: Vec<&str> = group.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            option_labels,
+            vec![
+                "Silent  ·  8–10 W · 80 °C",
+                "Balanced  ·  15–20 W · 90 °C",
+                "Performance  ·  20–25 W · 90 °C",
+                "Turbo  ·  25–30 W · 90 °C",
+            ]
+        );
+        assert!(group.options.iter().all(|o| o.enabled));
+        // Ensure RadioItems carry no icons that might obscure native radio bullets.
+        assert!(
+            group
+                .options
+                .iter()
+                .all(|o| o.icon_name.is_empty() && o.icon_data.is_empty())
+        );
+
+        // Selecting index 2 must pick Performance (the 3rd sorted item), not Balanced.
+        (group.select)(&mut tray, 2);
+        server.join().unwrap();
+        let seen: Vec<Request> = req_rx.try_iter().collect();
+        assert_eq!(
+            seen[0],
+            Request::Set {
+                profile: "performance".into()
+            }
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn running_menu_and_metadata_structure() {
+        let mut st = sample_status();
+        st.last_apply = Some(ApplyRecord {
+            profile: "silent".into(),
+            reason: "ac change".into(),
+            at_unix: 100,
+            error: None,
+        });
+        let mut tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Running {
+                status: Box::new(st),
+                profiles: sample_profiles(),
+            },
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+
+        const { assert!(<TdpTray as ksni::Tray>::MENU_ON_ACTIVATE) };
+        assert_eq!(ksni::Tray::icon_name(&tray), "");
+        assert_eq!(ksni::Tray::icon_pixmap(&tray).len(), 3);
+        assert_eq!(ksni::Tray::status(&tray), ksni::Status::Active);
+        assert_eq!(ksni::Tray::category(&tray), ksni::Category::Hardware);
+
+        let tip = ksni::Tray::tool_tip(&tray);
+        assert_eq!(tip.title, "Ryzen TDP Manager");
+        assert!(tip.description.contains("Silent (8/8/10 W · 80 °C)"));
+        assert!(tip.description.contains("Mode: Auto · Battery"));
+        assert!(tip.description.contains("AMD Ryzen 5 PRO 3500U"));
+        assert_eq!(tip.icon_pixmap.len(), 3);
+
+        // In Auto mode: no header/CPU/Reapply/Details items; profile radios disabled; Auto radio selected.
+        let menu = ksni::Tray::menu(&tray);
+        assert_eq!(menu.len(), 5);
+        assert!(!menu.iter().any(|item| {
+            matches!(item, MenuItem::Standard(s) if s.label != "Quit")
+                || matches!(item, MenuItem::SubMenu(_))
+                || matches!(item, MenuItem::Checkmark(_))
+        }));
+
+        let groups: Vec<_> = menu
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::RadioGroup(g) => Some(g),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(groups.len(), 2);
+        let (profiles_group, auto_group) = (&groups[0], &groups[1]);
+        assert_eq!(profiles_group.options.len(), 4);
+        assert!(profiles_group.options.iter().all(|o| !o.enabled));
+        // Clicking a disabled profile radio in Auto mode must be a no-op (no socket call / seq bump).
+        (profiles_group.select)(&mut tray, 1);
+        assert_eq!(tray.action_seq.load(Ordering::Acquire), 0);
+
+        assert_eq!(auto_group.selected, 0);
+        assert_eq!(auto_group.options.len(), 1);
+        assert_eq!(auto_group.options[0].label, "Auto (AC / Battery)");
+        assert!(auto_group.options[0].enabled);
+
+        // In Manual mode: profile radios are enabled and Auto radio is unselected (selected == 1).
+        let mut manual = sample_status();
+        manual.mode = Mode::Manual;
+        let manual_tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Running {
+                status: Box::new(manual),
+                profiles: sample_profiles(),
+            },
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+        let manual_groups: Vec<_> = ksni::Tray::menu(&manual_tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::RadioGroup(g) => Some(g),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(manual_groups.len(), 2);
+        assert!(manual_groups[0].options.iter().all(|o| o.enabled));
+        assert_eq!(manual_groups[1].selected, 1);
+        assert_eq!(manual_groups[1].options[0].label, "Auto (AC / Battery)");
+    }
+
+    #[test]
+    fn auto_radio_toggles_between_manual_pin_and_auto() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixListener;
+        use tdp_core::ipc::{read_message, write_message};
+
+        let dir = std::env::temp_dir().join(format!("tdp-tray-auto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tdpd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let stream = stream.unwrap();
+                let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
+                req_tx.send(req.clone()).unwrap();
+                let resp = match req {
+                    Request::Set { profile } => {
+                        let mut s = sample_status();
+                        s.mode = Mode::Manual;
+                        s.active_profile = profile;
+                        Response::Status(s)
+                    }
+                    Request::Auto => {
+                        let mut s = sample_status();
+                        s.mode = Mode::Auto;
+                        Response::Status(s)
+                    }
+                    Request::List => Response::Profiles {
+                        profiles: sample_profiles(),
+                    },
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                write_message(&mut &stream, &resp).unwrap();
+            }
+        });
+
+        let mut tray = TdpTray {
+            socket: sock,
+            view: View::Running {
+                status: Box::new(sample_status()),
+                profiles: sample_profiles(),
+            },
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+
+        // 1) Auto -> Manual (pins currently active profile "silent").
+        let auto_group = ksni::Tray::menu(&tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::RadioGroup(g) => Some(g),
+                _ => None,
+            })
+            .nth(1)
+            .unwrap();
+        (auto_group.select)(&mut tray, 0);
+
+        // 2) Manual -> Auto.
+        let auto_group = ksni::Tray::menu(&tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::RadioGroup(g) => Some(g),
+                _ => None,
+            })
+            .nth(1)
+            .unwrap();
+        (auto_group.select)(&mut tray, 0);
+
+        server.join().unwrap();
+        let seen: Vec<Request> = req_rx.try_iter().collect();
+        assert_eq!(
+            seen,
+            vec![
+                Request::Set {
+                    profile: "silent".into()
+                },
+                Request::List,
+                Request::Auto,
+                Request::List,
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unavailable_menu_shows_warning_and_retry() {
+        let tray = TdpTray {
+            socket: PathBuf::new(),
+            view: View::Unavailable("daemon not running\n(check systemd)".into()),
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+        };
+        assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
+        assert_eq!(tray.icon_kind(), IconKind::Warning);
+
+        let std_items: Vec<_> = ksni::Tray::menu(&tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(std_items[0].label, "Daemon Unavailable");
+        assert!(std_items[0].icon_data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(std_items[1].label, "daemon not running (check systemd)");
+        assert_eq!(std_items[1].disposition, Disposition::Warning);
+        assert_eq!(std_items[2].label, "Retry Connection");
+        assert!(std_items[2].enabled);
+        assert_eq!(std_items[3].label, "Quit");
+    }
+
+    #[test]
     fn rejected_request_keeps_running_view_and_shows_error() {
         let tray = TdpTray {
             socket: PathBuf::new(),
@@ -336,8 +925,8 @@ mod tests {
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
         };
+        assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
         let labels = labels(&tray);
-        assert_eq!(labels[0], "silent (auto, battery)");
         assert!(
             labels.contains(&"Request failed: unknown profile 'eco'".to_string()),
             "{labels:?}"
