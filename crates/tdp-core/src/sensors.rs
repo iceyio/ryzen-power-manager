@@ -66,6 +66,16 @@ impl History {
         }
     }
 
+    /// Rebuilds a history from [`History::points`] taken at `now`.
+    pub fn from_points(cap: usize, now: Instant, points: &[(f32, f32)]) -> Self {
+        let mut h = Self::new(cap);
+        for &(ago, v) in points {
+            let ago = Duration::try_from_secs_f32(ago).unwrap_or_default();
+            h.push(now.checked_sub(ago).unwrap_or(now), v);
+        }
+        h
+    }
+
     pub fn push(&mut self, at: Instant, v: f32) {
         if self.samples.len() == self.cap {
             self.samples.pop_front();
@@ -165,6 +175,24 @@ mod tests {
         let info =
             crate::ryzenadj::parse_info("| STAPM VALUE | 5.0 | |\n| PPT VALUE FAST | 3.8 | |\n");
         assert_eq!(power_from_info(&info), Some(3.8));
+    }
+
+    #[test]
+    fn history_rebuilds_from_points() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(10);
+        let h = History::from_points(3, now, &[(30.0, 1.0), (10.0, 2.0), (0.0, 3.0)]);
+        assert_eq!(h.latest(), Some(3.0));
+        let back = h.points(now);
+        assert_eq!(back.len(), 3);
+        for ((ago, v), (want_ago, want_v)) in
+            back.iter().zip([(30.0, 1.0), (10.0, 2.0), (0.0, 3.0)])
+        {
+            assert!((ago - want_ago).abs() < 0.01 && (v - want_v).abs() < f32::EPSILON);
+        }
+        // Oldest dropped when over capacity.
+        let h = History::from_points(2, now, &[(30.0, 1.0), (10.0, 2.0), (0.0, 3.0)]);
+        assert_eq!(h.points(now).len(), 2);
     }
 
     #[test]

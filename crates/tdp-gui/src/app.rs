@@ -42,6 +42,7 @@ pub fn load(path: &Path, class: CpuClass) -> Result<Loaded, String> {
     Ok(Loaded { text, cfg, env })
 }
 
+#[expect(clippy::struct_excessive_bools, reason = "independent window flags")]
 pub struct App {
     pub tab: Tab,
     pub prefs: Prefs,
@@ -58,6 +59,9 @@ pub struct App {
     pub notice: Option<String>,
     pub saving: bool,
     pub confirm_close: bool,
+    /// The graphs come from the daemon, which keeps recording while the
+    /// window is closed. False when it is down or too old to keep history.
+    pub daemon_history: bool,
     prefs_path: Option<PathBuf>,
     k10temp: Option<PathBuf>,
     /// A pinned profile that was renamed: pin the new name after saving.
@@ -67,14 +71,16 @@ pub struct App {
     close_id: Option<window::Id>,
 }
 
+/// Temperature and power usage as `(seconds ago, value)` pairs.
+pub type Readings = (Vec<(f32, f32)>, Vec<(f32, f32)>);
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tab(Tab),
     TempTick,
     StatusTick,
-    InfoTick,
     Status(Result<Status, String>),
-    Info(Result<Status, String>),
+    History(Result<Readings, String>),
     ModeAuto,
     ModeManual,
     PickManual(String),
@@ -166,6 +172,15 @@ fn daemon(req: &Request) -> Result<Status, String> {
     }
 }
 
+fn daemon_history() -> Result<Readings, String> {
+    match call(Path::new(tdp_core::DEFAULT_SOCKET_PATH), &Request::History) {
+        Ok(Response::History { temp, power }) => Ok((temp, power)),
+        Ok(Response::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected reply from the daemon".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn ask_daemon(req: Request, reply: fn(Result<Status, String>) -> Message) -> Task<Message> {
     Task::perform(off_thread(move || daemon(&req)), reply)
 }
@@ -209,6 +224,7 @@ impl App {
             notice: None,
             saving: false,
             confirm_close: false,
+            daemon_history: false,
             prefs_path,
             k10temp,
             repin: None,
@@ -235,7 +251,6 @@ impl App {
         let start = Task::batch([
             system::theme().map(Message::SystemTheme),
             Task::done(Message::StatusTick),
-            Task::done(Message::InfoTick),
             Task::done(Message::TempTick),
         ]);
         (app, start)
@@ -305,10 +320,6 @@ impl App {
         if self.renaming.is_some() {
             subs.push(iced::event::listen_with(escape_cancels));
         }
-        // ryzenadj --info runs as root in the daemon; only ask while visible.
-        if self.tab == Tab::Status {
-            subs.push(time::every(Duration::from_secs(5)).map(|_| Message::InfoTick));
-        }
         Subscription::batch(subs)
     }
 
@@ -367,16 +378,20 @@ impl App {
         self.renaming = None;
     }
 
-    fn info(&mut self, s: &Status) {
-        let Some(info) = &s.info else { return };
+    /// The daemon's history replaces the graphs, so they cover the time
+    /// before the window opened.
+    fn history(&mut self, r: Result<Readings, String>) {
         let now = Instant::now();
-        if let Some(p) = monitor::power_from_info(info) {
-            self.power.push(now, p);
-        }
-        if self.k10temp.is_none()
-            && let Some(t) = monitor::temp_from_info(info)
-        {
-            self.temp.push(now, t);
+        match r {
+            Ok((temp, power)) => {
+                // Without any daemon temperature, keep reading k10temp here.
+                self.daemon_history = !temp.is_empty();
+                if self.daemon_history {
+                    self.temp = History::from_points(monitor::TEMP_SAMPLES, now, &temp);
+                }
+                self.power = History::from_points(monitor::POWER_SAMPLES, now, &power);
+            }
+            Err(_) => self.daemon_history = false,
         }
     }
 
@@ -462,29 +477,23 @@ impl App {
                 self.renaming = Some((name.clone(), name));
                 return iced::widget::operation::focus(RENAME_ID);
             }
-            Message::Tab(t) => {
-                self.tab = t;
-                // Power is only read on Status; read it now, not in 5 s.
-                if t == Tab::Status {
-                    return Task::done(Message::InfoTick);
-                }
-            }
+            Message::Tab(t) => self.tab = t,
             Message::TempTick => {
+                if self.daemon_history {
+                    return Task::none();
+                }
                 if let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c) {
                     self.temp.push(Instant::now(), t);
                 }
             }
             Message::StatusTick => {
-                return ask_daemon(Request::Status { info: false }, Message::Status);
+                return Task::batch([
+                    ask_daemon(Request::Status { info: false }, Message::Status),
+                    Task::perform(off_thread(daemon_history), Message::History),
+                ]);
             }
-            Message::InfoTick => return ask_daemon(Request::Status { info: true }, Message::Info),
             Message::Status(r) => self.status = r,
-            Message::Info(r) => {
-                if let Ok(s) = &r {
-                    self.info(s);
-                }
-                self.status = r;
-            }
+            Message::History(r) => self.history(r),
             Message::ModeAuto | Message::ModeManual | Message::PickManual(_) => {
                 if let Some(req) = self.status.as_ref().ok().and_then(|s| mode_request(&m, s)) {
                     return ask_daemon(req, Message::Status);
@@ -553,7 +562,6 @@ impl App {
 mod tests {
     use super::*;
     use tdp_core::config::{DEFAULT_CONFIG_TOML, render};
-    use tdp_core::ryzenadj::parse_info;
 
     fn loaded(text: &str) -> Loaded {
         let cfg = Config::parse(text).unwrap();
@@ -730,19 +738,25 @@ mod tests {
         send(&mut a, Message::Status(Err("daemon not running".into())));
         assert_eq!(a.temp.latest(), Some(50.0));
         assert!(a.status.is_err());
-        send(&mut a, Message::Info(Err("daemon not running".into())));
+        send(&mut a, Message::History(Err("daemon not running".into())));
         assert_eq!(a.power.latest(), None);
     }
 
     #[test]
-    fn info_temperature_used_without_k10temp() {
+    fn graphs_come_from_the_daemon() {
         let mut a = app();
-        let mut s = sample_status(Mode::Auto, "balanced");
-        s.info = Some(parse_info(
-            "| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n",
-        ));
-        send(&mut a, Message::Info(Ok(s)));
-        assert_eq!((a.temp.latest(), a.power.latest()), (Some(61.0), Some(4.5)));
+        let temp = vec![(240.0, 48.0), (2.0, 51.0)];
+        let power = vec![(5.0, 4.5)];
+        send(&mut a, Message::History(Ok((temp, power))));
+        assert_eq!((a.temp.latest(), a.power.latest()), (Some(51.0), Some(4.5)));
+        assert_eq!(
+            a.temp.points(Instant::now()).len(),
+            2,
+            "kept from before the window opened"
+        );
+        assert!(a.daemon_history);
+        send(&mut a, Message::History(Err("daemon not running".into())));
+        assert!(!a.daemon_history, "local temperature readings take over");
     }
 
     #[test]

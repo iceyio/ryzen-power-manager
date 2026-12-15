@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tdp_core::backend::{Backend, DryRun, Ryzenadj};
-use tdp_core::{power, resume};
+use tdp_core::{power, resume, sensors};
 
 const TICK: Duration = Duration::from_secs(2);
 
@@ -83,6 +83,10 @@ fn run(args: Args) -> anyhow::Result<()> {
 
     let ac = || power::ac_online(&args.power_supply_dir);
     let battery = || power::battery_percent(&args.power_supply_dir);
+    let k10temp = sensors::find_k10temp(std::path::Path::new(sensors::HWMON_ROOT));
+    if k10temp.is_none() {
+        log::info!("no k10temp sensor; temperature history comes from ryzenadj");
+    }
     daemon.start(Instant::now(), ac(), battery(), resume::suspended_time());
     let mut next_tick = Instant::now() + TICK;
     loop {
@@ -95,6 +99,10 @@ fn run(args: Args) -> anyhow::Result<()> {
         }
         if Instant::now() >= next_tick {
             daemon.tick(Instant::now(), ac(), battery(), resume::suspended_time());
+            daemon.sample(
+                Instant::now(),
+                k10temp.as_deref().and_then(sensors::read_temp_c),
+            );
             next_tick = Instant::now() + TICK;
         }
     }

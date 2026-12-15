@@ -36,14 +36,25 @@ pub enum Request {
     Reapply,
     /// Re-read the config file.
     Reload,
+    /// The last five minutes of temperature and power usage readings.
+    History,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Status(Status),
-    Profiles { profiles: Vec<ProfileSummary> },
-    Error { message: String },
+    Profiles {
+        profiles: Vec<ProfileSummary>,
+    },
+    Error {
+        message: String,
+    },
+    /// `(seconds ago, value)` pairs, oldest first: °C and watts.
+    History {
+        temp: Vec<(f32, f32)>,
+        power: Vec<(f32, f32)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -144,6 +155,19 @@ pub fn call(socket: &Path, req: &Request) -> Result<Response, ClientError> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn history_reply_round_trips() {
+        let r = Response::History {
+            temp: vec![(4.0, 50.5), (2.0, 51.0)],
+            power: vec![(5.0, 4.5)],
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains(r#""type":"history""#), "{json}");
+        assert_eq!(serde_json::from_str::<Response>(&json).unwrap(), r);
+        let req: Request = serde_json::from_str(r#"{"cmd":"history"}"#).unwrap();
+        assert_eq!(req, Request::History);
+    }
 
     #[test]
     fn request_wire_format() {

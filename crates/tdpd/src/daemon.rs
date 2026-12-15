@@ -12,6 +12,7 @@ use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
 use tdp_core::mode::{LOW_BATTERY_HYSTERESIS, ModeState};
 use tdp_core::resume::ResumeDetector;
 use tdp_core::ryzenadj::{Info, build_args};
+use tdp_core::sensors::{self, History};
 use tdp_core::validate::validate_for_cpu;
 
 /// A suspended-time jump at least this large counts as a resume.
@@ -30,6 +31,12 @@ const MIN_REQUEST_APPLY_GAP: Duration = Duration::from_secs(2);
 /// next periodic apply. Later failures wait for the interval, so a broken
 /// setup does not flood the journal.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
+/// How often power usage is read for the GUI's graph (runs `ryzenadj --info`).
+const POWER_SAMPLE_INTERVAL: Duration = INFO_CACHE;
+/// Five minutes of temperature at one sample per 2 s tick.
+const TEMP_HISTORY: usize = 150;
+/// Five minutes of power usage at one sample every 5 s.
+const POWER_HISTORY: usize = 60;
 
 pub struct Daemon {
     config_path: PathBuf,
@@ -54,6 +61,9 @@ pub struct Daemon {
     /// requests do not run it, so clients queued on the single event-loop
     /// thread wait for at most one hung call, within their timeout.
     backend_hung: bool,
+    temp_history: History,
+    power_history: History,
+    last_power_sample: Option<Instant>,
 }
 
 impl Daemon {
@@ -88,6 +98,9 @@ impl Daemon {
             pending_apply: None,
             retry_at: None,
             backend_hung: false,
+            temp_history: History::new(TEMP_HISTORY),
+            power_history: History::new(POWER_HISTORY),
+            last_power_sample: None,
         })
     }
 
@@ -153,6 +166,31 @@ impl Daemon {
         self.apply(reason, now);
     }
 
+    /// Records readings for the GUI's graphs, so they survive closing the
+    /// window. `temp_c` comes from k10temp; without it the temperature is
+    /// taken from ryzenadj's info table along with power usage.
+    pub fn sample(&mut self, now: Instant, temp_c: Option<f32>) {
+        if let Some(t) = temp_c {
+            self.temp_history.push(now, t);
+        }
+        let due = self
+            .last_power_sample
+            .is_none_or(|t| now.duration_since(t) >= POWER_SAMPLE_INTERVAL);
+        if !due {
+            return;
+        }
+        self.last_power_sample = Some(now);
+        let Ok(info) = self.info(now) else { return };
+        if let Some(p) = sensors::power_from_info(&info) {
+            self.power_history.push(now, p);
+        }
+        if temp_c.is_none()
+            && let Some(t) = sensors::temp_from_info(&info)
+        {
+            self.temp_history.push(now, t);
+        }
+    }
+
     pub fn handle(&mut self, req: Request, now: Instant) -> Response {
         match req {
             Request::Status { info } => Response::Status(self.status(info, now)),
@@ -180,6 +218,10 @@ impl Daemon {
                 self.request_apply("requested", now);
                 Response::Status(self.status(false, now))
             }
+            Request::History => Response::History {
+                temp: self.temp_history.points(now),
+                power: self.power_history.points(now),
+            },
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
                 Ok(cfg) => {
                     self.cfg = cfg;
@@ -358,6 +400,8 @@ mod tests {
         fail: Arc<AtomicBool>,
         /// Stands in for a ryzenadj that hung and was killed.
         hang: Arc<AtomicBool>,
+        /// `--info` output; `None` makes info fail.
+        info_text: Arc<Mutex<Option<String>>>,
     }
 
     impl Backend for Mock {
@@ -376,7 +420,10 @@ mod tests {
         }
         fn info(&mut self) -> Result<Info, BackendError> {
             self.info_calls.fetch_add(1, Ordering::SeqCst);
-            Err(BackendError::InfoUnavailable("mock".into()))
+            match &*self.info_text.lock().unwrap() {
+                Some(t) => Ok(tdp_core::ryzenadj::parse_info(t)),
+                None => Err(BackendError::InfoUnavailable("mock".into())),
+            }
         }
     }
 
@@ -578,6 +625,37 @@ mod tests {
         assert_eq!(env.mock.take(), [BALANCED]);
         tick(&mut d, 30, 200);
         assert!(env.mock.take().is_empty(), "follow-up fires only once");
+    }
+
+    #[test]
+    fn samples_history_for_the_gui() {
+        let env = Env::new("history");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        *env.mock.info_text.lock().unwrap() =
+            Some("| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n".into());
+        let calls = || env.mock.info_calls.load(Ordering::SeqCst);
+        let at = |secs| t0 + Duration::from_secs(secs);
+
+        d.sample(t0, Some(50.0));
+        assert_eq!(calls(), 1, "first sample reads power");
+        d.sample(at(2), Some(51.0));
+        assert_eq!(calls(), 1, "power is read every 5 s");
+        // Without k10temp the temperature comes from the info table.
+        d.sample(at(6), None);
+        assert_eq!(calls(), 2);
+
+        let Response::History { temp, power } = d.handle(Request::History, at(6)) else {
+            panic!("expected history");
+        };
+        let values = |v: &[(f32, f32)]| v.iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(values(&temp), [50.0, 51.0, 61.0]);
+        assert_eq!(values(&power), [4.5, 4.5]);
+        assert!(
+            (temp[0].0 - 6.0).abs() < 0.01,
+            "ages are relative to the request"
+        );
     }
 
     #[test]

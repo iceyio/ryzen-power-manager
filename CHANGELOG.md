@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   5-minute graphs, profile editing (create, rename and delete custom
   profiles; reset built-in ones), and the daemon settings. Saving goes
   through polkit and `tdpctl apply-config`.
+- `tdpd` records the last five minutes of temperature (every 2 s) and power
+  usage (every 5 s, from `ryzenadj --info`) and serves them with a new
+  `history` request, so the settings window's graphs keep their history
+  after it is closed and reopened.
 - `tdpctl apply-config`, which checks a config sent on stdin and writes it
   only if the file is unchanged and `[advanced]` and `[envelope]` are kept.
 - The tray has a **Settings** item that opens `tdp-gui` when it is installed.
