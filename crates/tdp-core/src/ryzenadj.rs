@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 /// Builds the ryzenadj argv for a profile (program name excluded).
 ///
 /// Always sets the power limits and temperature target. VDD current limits are
-/// added only when the profile sets them. SoC rail limits are added only when
+/// added only when the profile sets them. `SoC` rail limits are added only when
 /// `allow_soc` is true AND the profile sets them; CPU core values are never
-/// reused for the SoC rail.
+/// reused for the `SoC` rail.
 pub fn build_args(p: &Profile, allow_soc: bool) -> Vec<String> {
     let milli = |v: u32| u64::from(v) * 1000;
     let mut args = vec![

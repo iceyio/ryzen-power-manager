@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `tdp-tray`: replaced the per-profile tray icons with a single app icon
+  (`24×24`, `32×32`, `64×64`, and the `256×256` desktop icon). Daemon problems
+  are still shown through the tray status and a `dialog-warning` menu item.
+- Release builds use LTO, one codegen unit and stripped binaries.
+- Bumped `png` to 0.18 and enabled Clippy pedantic lints workspace-wide.
+- CI checks the 1.85 MSRV and runs `cargo-deny` (advisories, licenses,
+  sources).
+
 ## [0.1.3] - 2026-12-13
 
 ### Changed

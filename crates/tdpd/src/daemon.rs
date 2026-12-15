@@ -563,7 +563,7 @@ mod tests {
         assert!(
             matches!(r, Response::Error { message } if message.contains("available: balanced"))
         );
-        assert!(env.mock.take().is_empty());
+        assert_eq!(env.mock.take(), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -593,7 +593,7 @@ mod tests {
             matches!(&r, Response::Error { message } if message.contains("profile 'turbo': stapm_w")),
             "{r:?}"
         );
-        assert!(env.mock.take().is_empty());
+        assert_eq!(env.mock.take(), [] as [std::string::String; 0]);
 
         // Valid reload that removes the pinned profile falls back to auto.
         let without_turbo = DEFAULT_CONFIG_TOML

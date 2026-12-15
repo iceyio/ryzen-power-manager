@@ -1,10 +1,10 @@
-//! tdp-tray: StatusNotifierItem tray for tdpd. Polls the daemon and lets the
+//! tdp-tray: `StatusNotifierItem` tray for tdpd. Polls the daemon and lets the
 //! user pick a profile or return to auto mode.
 
 mod icons;
 
 use clap::Parser;
-use icons::{IconKind, classify_profile, menu_png, tray_pixmaps};
+use icons::tray_pixmaps;
 use ksni::MenuItem;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{Disposition, RadioGroup, RadioItem, StandardItem};
@@ -88,7 +88,7 @@ impl View {
 struct TdpTray {
     socket: PathBuf,
     view: View,
-    /// Why the last menu action failed; cleared on success or after ERROR_TTL.
+    /// Why the last menu action failed; cleared on success or after `ERROR_TTL`.
     error: Option<String>,
     error_at: Option<Instant>,
     /// Incremented on every menu action so an in-flight poll cannot overwrite it.
@@ -97,8 +97,8 @@ struct TdpTray {
 
 impl TdpTray {
     /// Sends a request from a menu action, then refreshes the view.
-    fn send(&mut self, req: Request) {
-        match ipc::call(&self.socket, &req) {
+    fn send(&mut self, req: &Request) {
+        match ipc::call(&self.socket, req) {
             Ok(Response::Status(status)) => {
                 self.error = None;
                 self.error_at = None;
@@ -149,25 +149,6 @@ impl TdpTray {
         {
             self.error = None;
             self.error_at = None;
-        }
-    }
-
-    fn icon_kind(&self) -> IconKind {
-        match &self.view {
-            View::Unavailable(_) => IconKind::Warning,
-            View::Running { status, profiles } => {
-                if status
-                    .last_apply
-                    .as_ref()
-                    .and_then(|a| a.error.as_ref())
-                    .is_some()
-                {
-                    IconKind::Warning
-                } else {
-                    let ordered = ordered_profiles(profiles);
-                    classify_profile(&status.active_profile, &ordered)
-                }
-            }
         }
     }
 
@@ -321,11 +302,10 @@ impl ksni::Tray for TdpTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        tray_pixmaps(self.icon_kind())
+        tray_pixmaps()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        let kind = self.icon_kind();
         let description = match &self.view {
             View::Unavailable(e) => {
                 format!("Daemon unavailable: {}", single_line_truncate(e, 96))
@@ -366,11 +346,12 @@ impl ksni::Tray for TdpTray {
         ksni::ToolTip {
             title: "Ryzen TDP Manager".into(),
             description,
-            icon_pixmap: tray_pixmaps(kind),
+            icon_pixmap: tray_pixmaps(),
             ..Default::default()
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one flat menu builder reads best")]
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let (status, profiles) = match &self.view {
             View::Unavailable(e) => {
@@ -378,7 +359,7 @@ impl ksni::Tray for TdpTray {
                     StandardItem {
                         label: "Daemon Unavailable".into(),
                         enabled: false,
-                        icon_data: menu_png(IconKind::Warning),
+                        icon_name: "dialog-warning".into(),
                         ..Default::default()
                     }
                     .into(),
@@ -436,7 +417,7 @@ impl ksni::Tray for TdpTray {
                             _ => None,
                         };
                         if let Some(profile) = name {
-                            this.send(Request::Set { profile });
+                            this.send(&Request::Set { profile });
                         }
                     }),
                     options: ordered
@@ -458,7 +439,7 @@ impl ksni::Tray for TdpTray {
             RadioGroup {
                 selected: usize::from(!auto),
                 select: Box::new(move |this: &mut Self, _| {
-                    this.send(if auto {
+                    this.send(&if auto {
                         Request::Set {
                             profile: active.clone(),
                         }
@@ -895,7 +876,6 @@ mod tests {
             action_seq: Arc::new(AtomicU64::new(0)),
         };
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
-        assert_eq!(tray.icon_kind(), IconKind::Warning);
 
         let std_items: Vec<_> = ksni::Tray::menu(&tray)
             .into_iter()
@@ -905,7 +885,7 @@ mod tests {
             })
             .collect();
         assert_eq!(std_items[0].label, "Daemon Unavailable");
-        assert!(std_items[0].icon_data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(std_items[0].icon_name, "dialog-warning");
         assert_eq!(std_items[1].label, "daemon not running (check systemd)");
         assert_eq!(std_items[1].disposition, Disposition::Warning);
         assert_eq!(std_items[2].label, "Retry Connection");
@@ -1041,7 +1021,7 @@ mod tests {
             action_seq: Arc::new(AtomicU64::new(0)),
         };
 
-        tray.send(Request::Set {
+        tray.send(&Request::Set {
             profile: "turbo".into(),
         });
         server.join().unwrap();

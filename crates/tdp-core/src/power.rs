@@ -36,7 +36,7 @@ pub fn ac_online(root: &Path) -> Option<bool> {
             Some("Battery") => match read(&dir.join("status")).as_deref() {
                 Some("Discharging") => battery_says = Some(false),
                 Some("Charging" | "Full" | "Not charging") => {
-                    battery_says = battery_says.or(Some(true))
+                    battery_says = battery_says.or(Some(true));
                 }
                 _ => {}
             },

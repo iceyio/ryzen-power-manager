@@ -31,8 +31,8 @@ pub fn bind(path: &Path) -> anyhow::Result<UnixListener> {
         std::fs::remove_file(path)?;
     }
     let listener = UnixListener::bind(path)?;
-    let mode = match group_id(SOCKET_GROUP) {
-        Some(gid) => match std::os::unix::fs::chown(path, None, Some(gid)) {
+    let mode = if let Some(gid) = group_id(SOCKET_GROUP) {
+        match std::os::unix::fs::chown(path, None, Some(gid)) {
             Ok(()) => 0o660,
             Err(e) => {
                 log::warn!(
@@ -41,11 +41,10 @@ pub fn bind(path: &Path) -> anyhow::Result<UnixListener> {
                 );
                 0o600
             }
-        },
-        None => {
-            log::warn!("group '{SOCKET_GROUP}' does not exist; socket is owner-only");
-            0o600
         }
+    } else {
+        log::warn!("group '{SOCKET_GROUP}' does not exist; socket is owner-only");
+        0o600
     };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     Ok(listener)
@@ -113,6 +112,10 @@ fn spawn_with_limit(listener: UnixListener, jobs: Sender<Job>, max_clients: usiz
     });
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "owning the stream closes it when the reply is sent"
+)]
 fn serve(stream: UnixStream, jobs: &Sender<Job>) -> io::Result<()> {
     stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
     stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;

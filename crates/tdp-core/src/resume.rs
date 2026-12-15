@@ -1,5 +1,5 @@
-//! Resume detection. CLOCK_BOOTTIME counts time spent suspended and
-//! CLOCK_MONOTONIC does not, so their difference grows only across a suspend.
+//! Resume detection. `CLOCK_BOOTTIME` counts time spent suspended and
+//! `CLOCK_MONOTONIC` does not, so their difference grows only across a suspend.
 
 use std::time::Duration;
 
@@ -11,10 +11,13 @@ pub fn suspended_time() -> Duration {
             tv_nsec: 0,
         };
         // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
-        if unsafe { libc::clock_gettime(clock, &mut ts) } != 0 {
+        if unsafe { libc::clock_gettime(clock, &raw mut ts) } != 0 {
             return Duration::ZERO;
         }
-        Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+        Duration::new(
+            u64::try_from(ts.tv_sec).unwrap_or(0),
+            u32::try_from(ts.tv_nsec).unwrap_or(0),
+        )
     }
     read(libc::CLOCK_BOOTTIME).saturating_sub(read(libc::CLOCK_MONOTONIC))
 }
@@ -67,6 +70,6 @@ mod tests {
     fn real_clocks_are_readable() {
         let a = suspended_time();
         let b = suspended_time();
-        assert!(b >= a || a - b < Duration::from_millis(10));
+        assert!(a.saturating_sub(b) < Duration::from_millis(10));
     }
 }

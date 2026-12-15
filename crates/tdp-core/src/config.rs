@@ -49,7 +49,7 @@ fn default_reapply_interval() -> u64 {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Advanced {
-    /// Enables the per-profile SoC rail limits. Without it they are ignored.
+    /// Enables the per-profile `SoC` rail limits. Without it they are ignored.
     #[serde(default)]
     pub allow_soc_limits: bool,
     /// Allows desktop and unrecognised CPUs.

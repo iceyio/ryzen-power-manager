@@ -363,12 +363,12 @@ mod tests {
             p.vrm_max_current_a = Some(50);
         }));
         assert!(errs.iter().any(|e| e.field == "vrm_current_a"), "{errs:?}");
-        assert!(
+        assert_eq!(
             errors(&with_turbo(|p| {
                 p.vrm_current_a = Some(50);
                 p.vrm_max_current_a = Some(60);
-            }))
-            .is_empty()
+            })),
+            []
         );
     }
 

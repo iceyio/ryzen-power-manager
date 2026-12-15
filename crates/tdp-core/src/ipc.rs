@@ -208,7 +208,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(buf.iter().filter(|b| **b == b'\n').count(), 2);
+        assert_eq!(buf.split(|b| *b == b'\n').count(), 3);
         let mut r = Cursor::new(buf);
         assert_eq!(read_message::<Response>(&mut r).unwrap(), Some(resp));
         assert!(matches!(

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Lowest VDD current limit (A) a profile may set.
 pub const MIN_CURRENT_A: u32 = 10;
-/// Lowest SoC current limit (A) a profile may set.
+/// Lowest `SoC` current limit (A) a profile may set.
 pub const MIN_SOC_CURRENT_A: u32 = 5;
 /// Absolute ceiling for any temperature target, even with overrides.
 pub const TEMP_HARD_MAX_C: u32 = 105;
