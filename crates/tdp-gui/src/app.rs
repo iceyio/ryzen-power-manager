@@ -56,12 +56,19 @@ pub struct App {
     pub status: Result<Status, String>,
     pub temp: History,
     pub power: History,
+    pub clock: History,
+    pub usage: History,
+    /// The CPU's top clock in GHz, the clock gauge's maximum.
+    pub max_clock_ghz: Option<f32>,
     pub notice: Option<String>,
     pub saving: bool,
     pub confirm_close: bool,
     /// The graphs come from the daemon, which keeps recording while the
     /// window is closed. False when it is down or too old to keep history.
     pub daemon_history: bool,
+    /// Like `daemon_history`, for clock and usage (older daemons lack them).
+    daemon_cpu_history: bool,
+    prev_times: Option<monitor::CpuTimes>,
     prefs_path: Option<PathBuf>,
     k10temp: Option<PathBuf>,
     /// A pinned profile that was renamed: pin the new name after saving.
@@ -71,13 +78,21 @@ pub struct App {
     close_id: Option<window::Id>,
 }
 
-/// Temperature and power usage as `(seconds ago, value)` pairs.
-pub type Readings = (Vec<(f32, f32)>, Vec<(f32, f32)>);
+/// The daemon's graphs as `(seconds ago, value)` pairs.
+#[derive(Debug, Clone, Default)]
+pub struct Series4 {
+    pub temp: Vec<(f32, f32)>,
+    pub power: Vec<(f32, f32)>,
+    pub clock: Vec<(f32, f32)>,
+    pub usage: Vec<(f32, f32)>,
+}
+
+pub type Readings = Series4;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Tab(Tab),
-    TempTick,
+    SensorTick,
     StatusTick,
     Status(Result<Status, String>),
     History(Result<Readings, String>),
@@ -174,7 +189,17 @@ fn daemon(req: &Request) -> Result<Status, String> {
 
 fn daemon_history() -> Result<Readings, String> {
     match call(Path::new(tdp_core::DEFAULT_SOCKET_PATH), &Request::History) {
-        Ok(Response::History { temp, power, .. }) => Ok((temp, power)),
+        Ok(Response::History {
+            temp,
+            power,
+            clock,
+            usage,
+        }) => Ok(Series4 {
+            temp,
+            power,
+            clock,
+            usage,
+        }),
         Ok(Response::Error { message }) => Err(message),
         Ok(_) => Err("unexpected reply from the daemon".into()),
         Err(e) => Err(e.to_string()),
@@ -221,10 +246,15 @@ impl App {
             status: Err("Connecting to the daemon".into()),
             temp: History::new(monitor::TEMP_SAMPLES),
             power: History::new(monitor::POWER_SAMPLES),
+            clock: History::new(monitor::CLOCK_SAMPLES),
+            usage: History::new(monitor::USAGE_SAMPLES),
+            max_clock_ghz: monitor::max_clock_ghz(Path::new(monitor::CPU_ROOT)),
             notice: None,
             saving: false,
             confirm_close: false,
             daemon_history: false,
+            daemon_cpu_history: false,
+            prev_times: None,
             prefs_path,
             k10temp,
             repin: None,
@@ -251,7 +281,7 @@ impl App {
         let start = Task::batch([
             system::theme().map(Message::SystemTheme),
             Task::done(Message::StatusTick),
-            Task::done(Message::TempTick),
+            Task::done(Message::SensorTick),
         ]);
         (app, start)
     }
@@ -312,7 +342,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            time::every(Duration::from_secs(1)).map(|_| Message::TempTick),
+            time::every(Duration::from_secs(1)).map(|_| Message::SensorTick),
             time::every(Duration::from_secs(2)).map(|_| Message::StatusTick),
             system::theme_changes().map(Message::SystemTheme),
             window::close_requests().map(Message::CloseRequested),
@@ -378,20 +408,54 @@ impl App {
         self.renaming = None;
     }
 
+    /// Readings the daemon does not record for us, once a second.
+    fn sample_locally(&mut self) {
+        let now = Instant::now();
+        if !self.daemon_history
+            && let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c)
+        {
+            self.temp.push(now, t);
+        }
+        // Read every second, so the first usage delta is ready after one tick.
+        let times = std::fs::read_to_string(monitor::PROC_STAT)
+            .ok()
+            .and_then(|s| monitor::read_cpu_times(&s));
+        let usage = self
+            .prev_times
+            .zip(times)
+            .and_then(|(p, c)| monitor::usage_percent(p, c));
+        self.prev_times = times;
+        if self.daemon_cpu_history {
+            return;
+        }
+        if let Some(c) = monitor::read_clock_ghz(Path::new(monitor::CPU_ROOT)) {
+            self.clock.push(now, c);
+        }
+        if let Some(u) = usage {
+            self.usage.push(now, u);
+        }
+    }
+
     /// The daemon's history replaces the graphs, so they cover the time
     /// before the window opened.
     fn history(&mut self, r: Result<Readings, String>) {
         let now = Instant::now();
-        match r {
-            Ok((temp, power)) => {
-                // Without any daemon temperature, keep reading k10temp here.
-                self.daemon_history = !temp.is_empty();
-                if self.daemon_history {
-                    self.temp = History::from_points(monitor::TEMP_SAMPLES, now, &temp);
-                }
-                self.power = History::from_points(monitor::POWER_SAMPLES, now, &power);
-            }
-            Err(_) => self.daemon_history = false,
+        let Ok(r) = r else {
+            self.daemon_history = false;
+            self.daemon_cpu_history = false;
+            return;
+        };
+        // Without any daemon temperature, keep reading k10temp here.
+        self.daemon_history = !r.temp.is_empty();
+        if self.daemon_history {
+            self.temp = History::from_points(monitor::TEMP_SAMPLES, now, &r.temp);
+        }
+        self.power = History::from_points(monitor::POWER_SAMPLES, now, &r.power);
+        // Older daemons send no clock or usage: keep sampling here.
+        self.daemon_cpu_history = !r.clock.is_empty();
+        if self.daemon_cpu_history {
+            self.clock = History::from_points(monitor::CLOCK_SAMPLES, now, &r.clock);
+            self.usage = History::from_points(monitor::USAGE_SAMPLES, now, &r.usage);
         }
     }
 
@@ -478,14 +542,7 @@ impl App {
                 return iced::widget::operation::focus(RENAME_ID);
             }
             Message::Tab(t) => self.tab = t,
-            Message::TempTick => {
-                if self.daemon_history {
-                    return Task::none();
-                }
-                if let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c) {
-                    self.temp.push(Instant::now(), t);
-                }
-            }
+            Message::SensorTick => self.sample_locally(),
             Message::StatusTick => {
                 return Task::batch([
                     ask_daemon(Request::Status { info: false }, Message::Status),
@@ -743,11 +800,52 @@ mod tests {
     }
 
     #[test]
+    fn history_seeds_all_four_series() {
+        let mut a = app();
+        send(
+            &mut a,
+            Message::History(Ok(Series4 {
+                temp: vec![(0.0, 50.0)],
+                power: vec![(0.0, 5.0)],
+                clock: vec![(0.0, 2.1)],
+                usage: vec![(0.0, 34.0)],
+            })),
+        );
+        assert_eq!(a.clock.latest(), Some(2.1));
+        assert_eq!(a.usage.latest(), Some(34.0));
+    }
+
+    #[test]
+    fn older_daemon_keeps_local_clock() {
+        let mut a = app();
+        a.clock.push(Instant::now(), 1.8);
+        a.usage.push(Instant::now(), 12.0);
+        send(
+            &mut a,
+            Message::History(Ok(Series4 {
+                temp: vec![(0.0, 50.0)],
+                ..Series4::default()
+            })),
+        );
+        assert_eq!(
+            (a.clock.latest(), a.usage.latest()),
+            (Some(1.8), Some(12.0))
+        );
+    }
+
+    #[test]
     fn graphs_come_from_the_daemon() {
         let mut a = app();
         let temp = vec![(240.0, 48.0), (2.0, 51.0)];
         let power = vec![(5.0, 4.5)];
-        send(&mut a, Message::History(Ok((temp, power))));
+        send(
+            &mut a,
+            Message::History(Ok(Series4 {
+                temp,
+                power,
+                ..Series4::default()
+            })),
+        );
         assert_eq!((a.temp.latest(), a.power.latest()), (Some(51.0), Some(4.5)));
         assert_eq!(
             a.temp.points(Instant::now()).len(),

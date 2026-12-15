@@ -5,8 +5,8 @@ use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
 use crate::widgets::{Gauge, Graph, Icon, axis_max, icon, icon_muted, secondary_text, surfaces};
 use iced::widget::{
-    Column, button, canvas, column, container, pick_list, radio, responsive, row, rule, scrollable,
-    slider, space, text, text_input, tooltip,
+    Column, Row, button, canvas, column, container, pick_list, radio, responsive, row, rule,
+    scrollable, slider, space, text, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Theme, font};
 use std::fmt;
@@ -22,6 +22,8 @@ const BOLD: Font = Font {
 
 /// Below these widths the side-by-side layouts stack.
 const STATUS_NARROW: f32 = 720.0;
+/// Below this the four gauges wrap into a 2×2 grid.
+const STATUS_GAUGES_NARROW: f32 = 760.0;
 const PROFILES_NARROW: f32 = 640.0;
 const SETTINGS_NARROW: f32 = 520.0;
 
@@ -305,7 +307,7 @@ fn status(app: &App) -> Element<'_, Message> {
             col = col.push(card(text(p)).width(Length::Fill));
         }
         col = col.push(mode_row(app));
-        col = col.push(readings(app, size.width < STATUS_NARROW));
+        col = col.push(readings(app, size.width));
         scrollable(col).into()
     })
     .into()
@@ -341,23 +343,34 @@ fn mode_row(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-#[expect(clippy::cast_precision_loss, reason = "watts are small")]
-fn readings(app: &App, narrow: bool) -> Element<'_, Message> {
+fn readings(app: &App, width: f32) -> Element<'_, Message> {
     let now = Instant::now();
+    let gauges = if width < STATUS_GAUGES_NARROW {
+        grid(status_gauges(app, now), false)
+    } else {
+        Row::with_children(status_gauges(app, now))
+            .spacing(12)
+            .into()
+    };
+    column![gauges, grid(status_graphs(app, now), width < STATUS_NARROW)]
+        .spacing(12)
+        .into()
+}
+
+/// The power axis tops out at the chip's boost limit, rounded up.
+fn power_axis(app: &App) -> u32 {
+    axis_max(app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w), 5)
+}
+
+#[expect(clippy::cast_precision_loss, reason = "watts are small")]
+fn status_gauges(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
     let st = app.status.as_ref().ok();
-    let fast_max = app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w);
-    let power_max = axis_max(fast_max, 5);
     let gauge = |label, g: Gauge| -> Element<'_, Message> {
         card(column![title(label), canvas(g).width(Length::Fill).height(190)].spacing(4))
             .width(Length::Fill)
             .into()
     };
-    let graph = |label, g: Graph| -> Element<'_, Message> {
-        card(column![title(label), canvas(g).width(Length::Fill).height(180)].spacing(4))
-            .width(Length::Fill)
-            .into()
-    };
-    let gauges = pair(
+    [
         gauge(
             "Temperature",
             Gauge {
@@ -371,14 +384,46 @@ fn readings(app: &App, narrow: bool) -> Element<'_, Message> {
             "Power usage",
             Gauge {
                 value: st.and(app.power.fresh(now)),
-                max: power_max as f32,
+                max: power_axis(app) as f32,
                 unit: "Watts",
                 decimals: 1,
             },
         ),
-        narrow,
-    );
-    let graphs = pair(
+        gauge(
+            "CPU clock",
+            Gauge {
+                value: app.clock.fresh(now),
+                max: app.max_clock_ghz.unwrap_or(4.0),
+                unit: "GHz",
+                decimals: 1,
+            },
+        ),
+        gauge(
+            "CPU usage",
+            Gauge {
+                value: app.usage.fresh(now),
+                max: 100.0,
+                unit: "%",
+                decimals: 0,
+            },
+        ),
+    ]
+}
+
+fn status_graphs(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
+    let st = app.status.as_ref().ok();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a clock of a few GHz, rounded up"
+    )]
+    let clock_axis = app.max_clock_ghz.unwrap_or(4.0).ceil().max(1.0) as u32;
+    let graph = |label, g: Graph| -> Element<'_, Message> {
+        card(column![title(label), canvas(g).width(Length::Fill).height(180)].spacing(4))
+            .width(Length::Fill)
+            .into()
+    };
+    [
         graph(
             "Temperature",
             Graph {
@@ -398,14 +443,40 @@ fn readings(app: &App, narrow: bool) -> Element<'_, Message> {
                     vec![]
                 },
                 y_min: 0,
-                y_max: power_max,
+                y_max: power_axis(app),
                 step: 5,
                 unit: "W",
             },
         ),
-        narrow,
-    );
-    column![gauges, graphs].spacing(12).into()
+        graph(
+            "CPU clock",
+            Graph {
+                points: app.clock.points(now),
+                y_min: 0,
+                y_max: clock_axis,
+                step: 1,
+                unit: "GHz",
+            },
+        ),
+        graph(
+            "CPU usage",
+            Graph {
+                points: app.usage.points(now),
+                y_min: 0,
+                y_max: 100,
+                step: 25,
+                unit: "%",
+            },
+        ),
+    ]
+}
+
+/// Four cards as a 2×2 grid, or one column when `narrow`.
+fn grid(cards: [Element<'_, Message>; 4], narrow: bool) -> Element<'_, Message> {
+    let [a, b, c, d] = cards;
+    column![pair(a, b, narrow), pair(c, d, narrow)]
+        .spacing(12)
+        .into()
 }
 
 fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
