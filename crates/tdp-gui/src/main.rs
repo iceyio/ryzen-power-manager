@@ -2,7 +2,6 @@
 
 mod app;
 mod edit;
-mod monitor;
 mod prefs;
 mod save;
 mod view;

@@ -14,6 +14,7 @@ pub mod mode;
 pub mod power;
 pub mod resume;
 pub mod ryzenadj;
+pub mod sensors;
 pub mod validate;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/ryzen-tdp-manager/config.toml";

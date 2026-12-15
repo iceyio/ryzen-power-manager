@@ -2,7 +2,6 @@
 //! changes and saving.
 
 use crate::edit::{self, EditError, Field};
-use crate::monitor::{self, History};
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
 use iced::futures::channel::oneshot;
@@ -15,6 +14,7 @@ use tdp_core::cpu::CpuClass;
 use tdp_core::envelope::Envelope;
 use tdp_core::ipc::{Request, Response, Status, call};
 use tdp_core::mode::Mode;
+use tdp_core::sensors::{self as monitor, History};
 use tdp_core::validate::validate_for_cpu;
 
 pub const PINNED_MESSAGE: &str = "Used as the profile in manual mode";

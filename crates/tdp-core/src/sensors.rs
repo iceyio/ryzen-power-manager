@@ -1,10 +1,11 @@
-//! Live readings for the Status tab: temperature from the kernel's k10temp
-//! sensor (no root needed) and power usage from the daemon's ryzenadj info.
+//! Live readings: temperature from the kernel's k10temp sensor (no root
+//! needed) and power usage from ryzenadj's info table, with a short history
+//! for the GUI's graphs.
 
+use crate::ryzenadj::Info;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tdp_core::ryzenadj::Info;
 
 pub const HWMON_ROOT: &str = "/sys/class/hwmon";
 /// 5 minutes of temperature at one sample a second.
@@ -72,7 +73,6 @@ impl History {
         self.samples.push_back((at, v));
     }
 
-    #[cfg(test)]
     pub fn latest(&self) -> Option<f32> {
         self.samples.back().map(|(_, v)| *v)
     }
@@ -101,7 +101,7 @@ mod tests {
 
     fn hwmon(name: &str, sensors: &[(&str, &[(&str, &str)])]) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("tdp-gui-hwmon-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("tdp-core-hwmon-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (dir, files) in sensors {
             fs::create_dir_all(root.join(dir)).unwrap();
@@ -141,9 +141,8 @@ mod tests {
 
     #[test]
     fn info_readings() {
-        let info = tdp_core::ryzenadj::parse_info(
-            "| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n",
-        );
+        let info =
+            crate::ryzenadj::parse_info("| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n");
         assert_eq!(
             (power_from_info(&info), temp_from_info(&info)),
             (Some(4.5), Some(61.0))
@@ -164,7 +163,7 @@ mod tests {
     fn power_falls_back_when_socket_power_is_missing() {
         // Picasso (Ryzen 3000 mobile) has no SOCKET POWER row.
         let info =
-            tdp_core::ryzenadj::parse_info("| STAPM VALUE | 5.0 | |\n| PPT VALUE FAST | 3.8 | |\n");
+            crate::ryzenadj::parse_info("| STAPM VALUE | 5.0 | |\n| PPT VALUE FAST | 3.8 | |\n");
         assert_eq!(power_from_info(&info), Some(3.8));
     }
 
