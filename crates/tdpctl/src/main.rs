@@ -7,6 +7,7 @@ mod output;
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tdp_core::apply::exit;
@@ -109,7 +110,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::ApplyConfig => return apply_config(),
         Command::Repair => return repair(),
         Command::Restart => return restart(),
-        Command::Uninstall { .. } => bail!("uninstall is not available yet"),
+        Command::Uninstall { yes } => return uninstall(yes),
     };
     let show_info = matches!(request, Request::Status { .. });
     match ipc::call(&cli.socket, &request)? {
@@ -305,6 +306,31 @@ fn restart() -> anyhow::Result<ExitCode> {
     }
     admin::restart(&mut admin::SystemRunner)?;
     println!("restarted {}", admin::SERVICE);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
+    if !is_root() {
+        eprintln!("error: uninstall must run as root (use sudo or pkexec)");
+        return Ok(ExitCode::from(exit::NOT_ROOT));
+    }
+    // Through pkexec, tdp-gui has already asked.
+    let ask = !yes && std::env::var_os("PKEXEC_UID").is_none() && std::io::stdin().is_terminal();
+    if ask {
+        eprint!("Uninstall ryzen-tdp-manager? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y") {
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    admin::uninstall(
+        &admin::Paths::system(),
+        &std::env::current_exe()?,
+        &mut admin::SystemRunner,
+    )?;
+    println!("ryzen-tdp-manager was uninstalled");
     Ok(ExitCode::SUCCESS)
 }
 

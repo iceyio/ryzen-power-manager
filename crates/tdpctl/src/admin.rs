@@ -1,9 +1,9 @@
 //! `tdpctl repair` and `tdpctl restart`: root-only service commands that
-//! tdp-gui runs through pkexec.
+//! tdp-gui runs through pkexec, and `tdpctl uninstall`.
 
 use crate::apply::write_atomic;
 use anyhow::{Context, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tdp_core::config::{Config, DEFAULT_CONFIG_TOML};
 use tdp_core::cpu::CpuClass;
@@ -133,6 +133,79 @@ pub fn repair(
     Ok(done)
 }
 
+/// Every file `install.sh` puts down for a tarball install.
+pub const TARBALL_FILES: &[&str] = &[
+    "/usr/local/bin/tdpd",
+    "/usr/local/bin/tdpctl",
+    "/usr/local/bin/tdp-tray",
+    "/usr/local/bin/tdp-gui",
+    "/etc/systemd/system/tdpd.service",
+    "/etc/sysusers.d/ryzen-tdp-manager.conf",
+    "/etc/xdg/autostart/tdp-tray.desktop",
+    "/usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png",
+    "/usr/local/share/applications/tdp-gui.desktop",
+    "/usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy",
+];
+
+/// Config and state directories, removed on any install type.
+pub const REMOVED_DIRS: &[&str] = &["/etc/ryzen-tdp-manager", "/var/lib/ryzen-tdp-manager"];
+
+/// Runs a command that must succeed, unless its output contains one of
+/// `tolerate` (the thing it would change is already gone).
+fn step(r: &mut dyn Runner, prog: &str, args: &[&str], tolerate: &[&str]) -> anyhow::Result<()> {
+    let cmd = format!("{prog} {}", args.join(" "));
+    let (ok, out) = r
+        .run(prog, args)
+        .with_context(|| format!("cannot run {cmd}"))?;
+    if ok || tolerate.iter().any(|t| out.contains(t)) {
+        return Ok(());
+    }
+    bail!("`{cmd}` failed: {out}")
+}
+
+/// Ignores a missing file or directory.
+fn missing_ok(res: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
+    res.or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    })
+    .with_context(|| format!("cannot remove {}", path.display()))
+}
+
+/// Removes the service, the files, the config and state, and the tdp group.
+/// `exe` is this program, used to ask pacman whether a package owns it.
+/// Stops at the first step that fails.
+pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()> {
+    step(
+        r,
+        "systemctl",
+        &["disable", "--now", SERVICE],
+        &["not loaded", "does not exist"],
+    )?;
+
+    // Without pacman, or when no package owns tdpctl, it was a tarball install.
+    let exe = exe.to_string_lossy();
+    let owner = match r.run("pacman", &["-Qqo", &exe]) {
+        Ok((true, out)) if !out.trim().is_empty() => Some(out.trim().to_owned()),
+        _ => None,
+    };
+    if let Some(name) = owner {
+        step(r, "pacman", &["-Rn", "--noconfirm", &name], &[])?;
+    } else {
+        for f in TARBALL_FILES {
+            let path = p.at(f);
+            missing_ok(std::fs::remove_file(&path), &path)?;
+        }
+        step(r, "systemctl", &["daemon-reload"], &[])?;
+    }
+
+    for d in REMOVED_DIRS {
+        let path = p.at(d);
+        missing_ok(std::fs::remove_dir_all(&path), &path)?;
+    }
+    step(r, "groupdel", &[TDP_GROUP], &["does not exist"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +214,8 @@ mod tests {
     struct FakeRunner {
         calls: Vec<String>,
         fail: Vec<&'static str>,
+        /// Fixed replies `(command prefix, ok, output)`; the first match wins.
+        replies: Vec<(&'static str, bool, &'static str)>,
         inactive: bool,
         disabled: bool,
         /// Config file to read when `restart` runs, with what it held.
@@ -153,6 +228,10 @@ mod tests {
             if let (Some("restart"), Some((path, seen))) = (args.first().copied(), &mut self.watch)
             {
                 *seen = std::fs::read_to_string(path).unwrap();
+            }
+            let cmd = self.calls.last().unwrap();
+            if let Some((_, ok, out)) = self.replies.iter().find(|(c, ..)| cmd.starts_with(c)) {
+                return Ok((*ok, (*out).into()));
             }
             let ok = match args.first().copied() {
                 Some("is-active") => !self.inactive,
@@ -272,5 +351,148 @@ mod tests {
         assert!(!r.calls.iter().any(|c| c.starts_with("usermod")));
         assert!(lines.iter().any(|l| l.contains("skipped the tdp group")));
         std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    /// A root with every file and directory the uninstaller removes.
+    fn installed(name: &str) -> Paths {
+        let p = root(name, None, "");
+        for f in TARBALL_FILES {
+            std::fs::create_dir_all(p.at(f).parent().unwrap()).unwrap();
+            std::fs::write(p.at(f), "x").unwrap();
+        }
+        for d in REMOVED_DIRS {
+            std::fs::create_dir_all(p.at(d)).unwrap();
+            std::fs::write(p.at(d).join("file"), "x").unwrap();
+        }
+        p
+    }
+
+    const EXE: &str = "/usr/local/bin/tdpctl";
+
+    #[test]
+    fn uninstall_tarball_removes_every_file() {
+        let p = installed("un-tarball");
+        let mut r = FakeRunner {
+            replies: vec![("pacman", false, "error: No package owns it")],
+            ..Default::default()
+        };
+        uninstall(&p, Path::new(EXE), &mut r).unwrap();
+        for f in TARBALL_FILES.iter().chain(REMOVED_DIRS) {
+            assert!(!p.at(f).exists(), "{f} is still there");
+        }
+        assert_eq!(
+            r.calls,
+            [
+                "systemctl disable --now tdpd.service",
+                "pacman -Qqo /usr/local/bin/tdpctl",
+                "systemctl daemon-reload",
+                "groupdel tdp",
+            ]
+        );
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_pacman_uses_owner_name() {
+        let p = installed("un-pacman");
+        let mut r = FakeRunner {
+            replies: vec![("pacman -Qqo", true, "ryzen-tdp-manager-bin\n")],
+            ..Default::default()
+        };
+        uninstall(&p, Path::new(EXE), &mut r).unwrap();
+        assert!(
+            r.calls
+                .contains(&"pacman -Rn --noconfirm ryzen-tdp-manager-bin".into())
+        );
+        assert!(!r.calls.iter().any(|c| c.contains("-Rns")));
+        assert!(p.at(TARBALL_FILES[0]).exists());
+        assert!(!p.at(REMOVED_DIRS[0]).exists());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_stops_at_first_failed_step() {
+        let p = installed("un-stops");
+        let mut r = FakeRunner {
+            replies: vec![
+                ("pacman -Qqo", true, "ryzen-tdp-manager"),
+                ("pacman -Rn", false, "boom"),
+            ],
+            ..Default::default()
+        };
+        let err = uninstall(&p, Path::new(EXE), &mut r).unwrap_err();
+        assert!(err.to_string().contains("pacman"), "{err}");
+        assert!(!r.calls.iter().any(|c| c.starts_with("groupdel")));
+        assert!(REMOVED_DIRS.iter().all(|d| p.at(d).exists()));
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_stops_when_service_cannot_be_disabled() {
+        let p = installed("un-disable");
+        let mut r = FakeRunner {
+            replies: vec![("systemctl disable", false, "Failed to connect to bus")],
+            ..Default::default()
+        };
+        assert!(uninstall(&p, Path::new(EXE), &mut r).is_err());
+        assert_eq!(r.calls.len(), 1);
+        assert!(p.at(TARBALL_FILES[0]).exists());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_tolerates_missing_files_and_group() {
+        let p = root("un-missing", None, "");
+        let mut r = FakeRunner {
+            replies: vec![
+                ("systemctl disable", false, "Unit tdpd.service not loaded."),
+                ("pacman", false, "error: No package owns it"),
+                ("groupdel", false, "groupdel: group 'tdp' does not exist"),
+            ],
+            ..Default::default()
+        };
+        uninstall(&p, Path::new(EXE), &mut r).unwrap();
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn tarball_list_matches_install_sh() {
+        let sh = include_str!("../../../install.sh");
+        for f in TARBALL_FILES {
+            let name = f.rsplit('/').next().unwrap();
+            if f.starts_with("/usr/local/bin/") {
+                continue;
+            }
+            assert!(sh.contains(name), "install.sh never installs {name}");
+        }
+        assert!(sh.contains("{tdpd,tdpctl,tdp-tray}"));
+        assert!(sh.contains("tdp-gui\""));
+        for bin in ["tdpd", "tdpctl", "tdp-tray", "tdp-gui"] {
+            assert!(TARBALL_FILES.contains(&format!("/usr/local/bin/{bin}").as_str()));
+        }
+        // Not ours (ryzenadj), a directory (-t), or covered by the name check above.
+        let skip = ["/usr/local/bin/", "/usr/local/bin/ryzenadj", "$dest"];
+        for line in sh.lines().map(str::trim) {
+            if !line.starts_with("sudo install -D") {
+                continue;
+            }
+            let dest = line
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .trim_matches('"')
+                .replace("$PREFIX", "/usr/local")
+                .replace("$CONFIG", "/etc/ryzen-tdp-manager/config.toml")
+                .replace("$POLICY", "io.github.isaiah76.ryzen-tdp-manager.policy");
+            if skip.contains(&dest.as_str()) {
+                continue;
+            }
+            let known = TARBALL_FILES.contains(&dest.as_str())
+                || REMOVED_DIRS.iter().any(|d| dest.starts_with(d));
+            assert!(
+                known,
+                "install.sh installs {dest}, which uninstall does not remove"
+            );
+        }
     }
 }
