@@ -100,6 +100,36 @@ impl Config {
     }
 }
 
+/// First line of a config written by tdp-gui.
+pub const GENERATED_MARKER: &str = "# Written by tdp-gui.";
+
+const GENERATED_HEADER: &str = "\
+# Written by tdp-gui. Comments added by hand are not kept when it saves.
+#
+# [daemon]    ac_profile, battery_profile: profiles used in auto mode.
+#             low_battery_percent + low_battery_profile: on battery at or
+#             below this charge, use that profile (set both or neither).
+#             reapply_interval_secs: seconds between reapplies (minimum 30).
+#             default_mode: \"auto\" or \"manual\", used before any state is saved.
+# [advanced]  allow_soc_limits, force: see the README. Edit by hand only.
+# [envelope]  optional limits for your CPU class. Edit by hand only.
+# [profiles.NAME]
+#             stapm_w  sustained power limit (W)    slow_w  average power (W)
+#             fast_w   boost power (W)              temp_c  temperature limit (C)
+#             Each profile needs stapm_w <= slow_w <= fast_w.
+";
+
+/// The config as TOML text with the tdp-gui comment header.
+pub fn render(cfg: &Config) -> String {
+    let body = toml::to_string(cfg).expect("Config always serializes to TOML");
+    format!("{GENERATED_HEADER}\n{body}")
+}
+
+/// Whether `text` was written by [`render`].
+pub fn is_generated(text: &str) -> bool {
+    text.starts_with(GENERATED_MARKER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +157,32 @@ mod tests {
         c.profiles.get_mut("turbo").unwrap().vrm_current_a = Some(60);
         let again = Config::parse(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(again, c);
+    }
+
+    #[test]
+    fn render_round_trips_every_field() {
+        let mut c = Config::builtin();
+        c.envelope.stapm_max_w = Some(28);
+        c.advanced.allow_soc_limits = true;
+        let t = c.profiles.get_mut("turbo").unwrap();
+        t.vrm_current_a = Some(60);
+        t.soc_max_current_a = Some(15);
+        c.daemon.reapply_interval_secs = 45;
+        assert_eq!(Config::parse(&render(&c)).unwrap(), c);
+    }
+
+    #[test]
+    fn render_has_comment_header_and_marker() {
+        let text = render(&Config::builtin());
+        assert!(text.starts_with(GENERATED_MARKER));
+        let before_first_table = text.split("\n[").next().unwrap();
+        assert!(
+            before_first_table
+                .lines()
+                .all(|l| l.is_empty() || l.starts_with('#'))
+        );
+        assert!(is_generated(&text));
+        assert!(!is_generated(DEFAULT_CONFIG_TOML));
     }
 
     #[test]
