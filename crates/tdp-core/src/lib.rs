@@ -4,6 +4,7 @@
 //! [`power::ac_online`] and [`resume::suspended_time`] is free of I/O, so the
 //! validation and policy logic can be unit-tested.
 
+pub mod apply;
 pub mod backend;
 pub mod config;
 pub mod cpu;
