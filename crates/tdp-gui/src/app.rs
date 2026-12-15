@@ -10,7 +10,7 @@ use iced::theme::Palette;
 use iced::{Color, Subscription, Task, Theme, keyboard, system, time, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tdp_core::config::{Config, Profile, is_generated};
+use tdp_core::config::Config;
 use tdp_core::cpu::CpuClass;
 use tdp_core::envelope::Envelope;
 use tdp_core::ipc::{Request, Response, Status, call};
@@ -252,11 +252,6 @@ impl App {
         self.draft.is_some()
     }
 
-    /// Saving rewrites the file, so comments added by hand would be lost.
-    pub fn needs_comment_warning(&self) -> bool {
-        self.is_dirty() && self.loaded.as_ref().is_ok_and(|l| !is_generated(&l.text))
-    }
-
     /// Why `name` can't be deleted while the daemon has it pinned. Deleting
     /// it would make the daemon quietly switch to auto mode.
     pub fn pinned_message(&self, name: &str) -> Option<&'static str> {
@@ -264,16 +259,6 @@ impl App {
             .as_ref()
             .is_ok_and(|s| s.mode == Mode::Manual && s.active_profile == name)
             .then_some(PINNED_MESSAGE)
-    }
-
-    pub fn active_profile(&self) -> Option<&Profile> {
-        let s = self.status.as_ref().ok()?;
-        self.loaded
-            .as_ref()
-            .ok()?
-            .cfg
-            .profiles
-            .get(&s.active_profile)
     }
 
     pub fn theme(&self) -> Theme {
@@ -758,18 +743,6 @@ mod tests {
         ));
         send(&mut a, Message::Info(Ok(s)));
         assert_eq!((a.temp.latest(), a.power.latest()), (Some(61.0), Some(4.5)));
-    }
-
-    #[test]
-    fn comment_warning_only_for_hand_written_files() {
-        let mut a = app();
-        send(&mut a, Message::SetReapply(120));
-        assert!(a.needs_comment_warning());
-        let rendered = render(&Config::parse(DEFAULT_CONFIG_TOML).unwrap());
-        let mut b = app_with(&rendered, "rendered");
-        assert!(!b.needs_comment_warning());
-        send(&mut b, Message::SetReapply(120));
-        assert!(!b.needs_comment_warning());
     }
 
     #[test]

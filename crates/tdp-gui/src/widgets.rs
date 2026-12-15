@@ -4,8 +4,7 @@
 use iced::alignment::Vertical;
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{
-    self, Action, Event, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke, Text,
-    path::Arc,
+    self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, path::Arc,
 };
 use iced::widget::text::Alignment;
 use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Theme, font};
@@ -38,6 +37,39 @@ pub fn nearest(points: &[(f32, f32)], secs_ago: f32) -> Option<(f32, f32)> {
         .iter()
         .copied()
         .min_by(|a, b| (a.0 - secs_ago).abs().total_cmp(&(b.0 - secs_ago).abs()))
+}
+
+/// Surface colours from the mockup, for the dark and light themes.
+pub struct Surfaces {
+    /// Cards.
+    pub panel: Color,
+    /// Inputs and buttons inside cards.
+    pub well: Color,
+    pub border: Color,
+    /// The empty part of a gauge.
+    pub track: Color,
+    pub grid: Color,
+}
+
+pub fn surfaces(theme: &Theme) -> Surfaces {
+    let rgb = Color::from_rgb8;
+    if theme.extended_palette().is_dark {
+        Surfaces {
+            panel: rgb(0x26, 0x27, 0x2b),
+            well: rgb(0x18, 0x19, 0x1b),
+            border: rgb(0x34, 0x36, 0x3b),
+            track: rgb(0x3a, 0x3c, 0x41),
+            grid: rgb(0x30, 0x30, 0x30),
+        }
+    } else {
+        Surfaces {
+            panel: Color::WHITE,
+            well: rgb(0xf0, 0xf0, 0xf0),
+            border: rgb(0xdc, 0xdc, 0xdc),
+            track: rgb(0xe3, 0xe3, 0xe3),
+            grid: rgb(0xe7, 0xe7, 0xe7),
+        }
+    }
 }
 
 pub fn secondary_text(theme: &Theme) -> Color {
@@ -94,8 +126,7 @@ impl<Message> canvas::Program<Message> for Gauge {
             line_cap: LineCap::Round,
             ..Stroke::default().with_color(color)
         };
-        let ext = theme.extended_palette();
-        frame.stroke(&arc(sweep), stroke(ext.background.weak.color));
+        frame.stroke(&arc(sweep), stroke(surfaces(theme).track));
         if let Some(v) = self.value {
             let frac = gauge_fraction(v, self.max);
             if frac > 0.0 {
@@ -128,7 +159,7 @@ impl<Message> canvas::Program<Message> for Gauge {
     }
 }
 
-/// Five minutes of history with a dashed limit line. Hovering shows the
+/// Five minutes of history. Hovering shows the
 /// value under the cursor.
 pub struct Graph {
     /// `(seconds ago, value)`.
@@ -136,7 +167,6 @@ pub struct Graph {
     pub y_min: u32,
     pub y_max: u32,
     pub step: u32,
-    pub limit: Option<f32>,
     pub unit: &'static str,
 }
 
@@ -144,14 +174,13 @@ const WINDOW_SECS: f32 = 300.0;
 
 const LEFT: f32 = 34.0;
 const TOP: f32 = 8.0;
-const BOTTOM: f32 = 22.0;
+const BOTTOM: f32 = 8.0;
 const RIGHT: f32 = 8.0;
 
 impl Graph {
     #[expect(clippy::cast_precision_loss, reason = "axis values are small")]
     fn draw_axes(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
-        let palette = theme.palette();
-        let grid = theme.extended_palette().background.weak.color;
+        let grid = surfaces(theme).grid;
         let muted = secondary_text(theme);
         for t in ticks(self.y_min, self.y_max, self.step) {
             let y = self.y_at(t as f32, TOP, height);
@@ -163,46 +192,6 @@ impl Graph {
                 align_x: Alignment::Right,
                 align_y: Vertical::Center,
                 ..label(t.to_string(), Point::new(LEFT - 6.0, y), 11.0, muted)
-            });
-        }
-        let x_label_y = TOP + height + 6.0;
-        frame.fill_text(label(
-            "5 min ago".into(),
-            Point::new(LEFT, x_label_y),
-            11.0,
-            muted,
-        ));
-        frame.fill_text(Text {
-            align_x: Alignment::Right,
-            ..label(
-                "now".into(),
-                Point::new(LEFT + width, x_label_y),
-                11.0,
-                muted,
-            )
-        });
-
-        if let Some(limit) = self.limit {
-            let y = self.y_at(limit, TOP, height);
-            frame.stroke(
-                &Path::line(Point::new(LEFT, y), Point::new(LEFT + width, y)),
-                Stroke {
-                    line_dash: LineDash {
-                        segments: &[5.0, 4.0],
-                        offset: 0,
-                    },
-                    ..Stroke::default().with_color(palette.danger).with_width(1.5)
-                },
-            );
-            frame.fill_text(Text {
-                align_x: Alignment::Right,
-                align_y: Vertical::Bottom,
-                ..label(
-                    "Limit".into(),
-                    Point::new(LEFT + width, y - 2.0),
-                    11.0,
-                    palette.danger,
-                )
             });
         }
     }
@@ -340,6 +329,7 @@ pub enum Icon {
     Pen,
     Trash,
     Plus,
+    Chevron,
 }
 
 impl Icon {
@@ -347,6 +337,7 @@ impl Icon {
     fn lines(self) -> &'static [&'static [(f32, f32)]] {
         match self {
             Icon::Plus => &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]],
+            Icon::Chevron => &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]],
             Icon::Pen => &[
                 &[
                     (4.0, 20.0),
@@ -369,7 +360,8 @@ impl Icon {
     }
 }
 
-struct IconProgram(Icon);
+/// The icon, and whether it is drawn in the secondary text colour.
+struct IconProgram(Icon, bool);
 
 impl<Message> canvas::Program<Message> for IconProgram {
     type State = ();
@@ -398,7 +390,11 @@ impl<Message> canvas::Program<Message> for IconProgram {
                 width: 2.0 * s,
                 line_cap: LineCap::Round,
                 line_join: LineJoin::Round,
-                ..Stroke::default().with_color(theme.palette().text)
+                ..Stroke::default().with_color(if self.1 {
+                    secondary_text(theme)
+                } else {
+                    theme.palette().text
+                })
             },
         );
         vec![frame.into_geometry()]
@@ -406,7 +402,16 @@ impl<Message> canvas::Program<Message> for IconProgram {
 }
 
 pub fn icon<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
-    canvas::Canvas::new(IconProgram(i))
+    icon_with(i, size, false)
+}
+
+/// An icon in the secondary text colour.
+pub fn icon_muted<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
+    icon_with(i, size, true)
+}
+
+fn icon_with<'a, Message: 'a>(i: Icon, size: f32, muted: bool) -> Element<'a, Message> {
+    canvas::Canvas::new(IconProgram(i, muted))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .into()

@@ -184,6 +184,14 @@ pub fn delete(cfg: &mut Config, name: &str) -> Result<(), EditError> {
         .ok_or(EditError::Missing)
 }
 
+/// Whether a built-in profile's four editable values differ from its
+/// defaults, i.e. whether "Reset to default" would change anything.
+pub fn changed_from_default(name: &str, p: &Profile) -> bool {
+    Config::builtin().profiles.get(name).is_some_and(|d| {
+        (d.stapm_w, d.slow_w, d.fast_w, d.temp_c) != (p.stapm_w, p.slow_w, p.fast_w, p.temp_c)
+    })
+}
+
 /// Restores a built-in profile's four core values; current limits stay.
 pub fn reset(cfg: &mut Config, name: &str) -> Result<(), EditError> {
     let builtin = Config::builtin();
@@ -308,6 +316,19 @@ mod tests {
         );
         new_profile(&mut c, "eco");
         assert_eq!(reset(&mut c, "custom-1"), Err(EditError::BuiltIn));
+    }
+
+    #[test]
+    fn changed_from_default_only_after_an_edit() {
+        let mut c = cfg();
+        assert!(!changed_from_default("balanced", &c.profiles["balanced"]));
+        let p = c.profiles.get_mut("balanced").unwrap();
+        p.vrm_current_a = Some(50); // not editable in the GUI, so ignored
+        assert!(!changed_from_default("balanced", p));
+        p.temp_c = 85;
+        assert!(changed_from_default("balanced", p));
+        new_profile(&mut c, "eco");
+        assert!(!changed_from_default("custom-1", &c.profiles["custom-1"]));
     }
 
     #[test]

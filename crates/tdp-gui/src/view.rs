@@ -3,12 +3,12 @@
 use crate::app::{App, Loaded, Message, Tab};
 use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
-use crate::widgets::{Gauge, Graph, Icon, axis_max, icon, secondary_text};
+use crate::widgets::{Gauge, Graph, Icon, axis_max, icon, icon_muted, secondary_text, surfaces};
 use iced::widget::{
-    Column, button, canvas, column, container, pick_list, radio, row, rule, scrollable, slider,
-    space, text, text_input, tooltip,
+    Column, button, canvas, column, container, pick_list, radio, responsive, row, rule, scrollable,
+    slider, space, text, text_input, tooltip,
 };
-use iced::{Alignment, Border, Element, Font, Length, Theme, font};
+use iced::{Alignment, Border, Color, Element, Font, Length, Theme, font};
 use std::fmt;
 use std::time::Instant;
 use tdp_core::config::{Config, Profile};
@@ -19,6 +19,11 @@ const BOLD: Font = Font {
     weight: font::Weight::Bold,
     ..Font::DEFAULT
 };
+
+/// Below these widths the side-by-side layouts stack.
+const STATUS_NARROW: f32 = 720.0;
+const PROFILES_NARROW: f32 = 640.0;
+const SETTINGS_NARROW: f32 = 520.0;
 
 /// A pick list entry: the value it sends and the text it shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,34 +55,111 @@ fn muted(theme: &Theme) -> text::Style {
     }
 }
 
+fn outline(color: Color) -> Border {
+    Border {
+        color,
+        width: 1.0,
+        radius: 6.0.into(),
+    }
+}
+
+/// Buttons other than Save: the input background with a border.
+fn secondary_button(t: &Theme, status: button::Status) -> button::Style {
+    let s = surfaces(t);
+    let p = t.palette();
+    let (text_color, border) = match status {
+        button::Status::Disabled => (secondary_text(t), s.border),
+        button::Status::Hovered | button::Status::Pressed => (p.text, p.primary),
+        button::Status::Active => (p.text, s.border),
+    };
+    button::Style {
+        background: Some(s.well.into()),
+        text_color,
+        border: outline(border),
+        ..button::Style::default()
+    }
+}
+
+fn primary_button(t: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: Color::WHITE,
+        border: outline(Color::TRANSPARENT),
+        ..button::primary(t, status)
+    }
+}
+
+fn pick_style(t: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let s = surfaces(t);
+    let border = match status {
+        pick_list::Status::Active => s.border,
+        _ => t.palette().primary,
+    };
+    pick_list::Style {
+        text_color: t.palette().text,
+        placeholder_color: secondary_text(t),
+        handle_color: secondary_text(t),
+        background: s.well.into(),
+        border: outline(border),
+    }
+}
+
+fn pick<'a, T>(
+    options: Vec<Opt<T>>,
+    selected: Opt<T>,
+    on_select: impl Fn(Opt<T>) -> Message + 'a,
+) -> Element<'a, Message>
+where
+    T: Clone + PartialEq + 'a,
+{
+    pick_list(options, Some(selected), on_select)
+        .style(pick_style)
+        .into()
+}
+
+/// Looks like a pick list that cannot be opened.
+fn disabled_pick(label: String) -> Element<'static, Message> {
+    container(
+        row![text(label).style(muted), icon_muted(Icon::Chevron, 12.0)]
+            .spacing(16)
+            .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .style(|t: &Theme| {
+        let s = surfaces(t);
+        container::Style {
+            background: Some(s.well.into()),
+            border: outline(s.border),
+            ..container::Style::default()
+        }
+    })
+    .into()
+}
+
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
     container(content).padding(14).style(|t: &Theme| {
-        let p = t.extended_palette();
+        let s = surfaces(t);
         container::Style {
-            background: Some(p.background.weakest.color.into()),
+            background: Some(s.panel.into()),
             border: Border {
-                color: p.background.weak.color,
-                width: 1.0,
                 radius: 8.0.into(),
+                ..outline(s.border)
             },
             ..container::Style::default()
         }
     })
 }
 
-/// Looks like a pick list that cannot be opened.
-fn disabled_pick(label: String) -> Element<'static, Message> {
-    container(text(label).style(muted))
-        .padding([5, 10])
-        .style(|t: &Theme| container::Style {
-            border: Border {
-                color: t.extended_palette().background.weak.color,
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+/// Side by side, or stacked when `narrow`.
+fn pair<'a>(
+    a: Element<'a, Message>,
+    b: Element<'a, Message>,
+    narrow: bool,
+) -> Element<'a, Message> {
+    if narrow {
+        column![a, b].spacing(12).into()
+    } else {
+        row![a, b].spacing(12).into()
+    }
 }
 
 fn title(label: &str) -> text::Text<'_> {
@@ -153,11 +235,11 @@ fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
             "Discard unsaved changes and close?".into(),
             vec![
                 button("Cancel")
-                    .style(button::secondary)
+                    .style(secondary_button)
                     .on_press(Message::ConfirmClose(false))
                     .into(),
                 button("Close")
-                    .style(button::primary)
+                    .style(primary_button)
                     .on_press(Message::ConfirmClose(true))
                     .into(),
             ],
@@ -166,21 +248,18 @@ fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
     if app.tab == Tab::Status || (!app.is_dirty() && app.notice.is_none()) {
         return None;
     }
-    let left = app.notice.clone().unwrap_or_else(|| {
-        if app.needs_comment_warning() {
-            "Saving replaces the comments in config.toml".into()
-        } else {
-            "Unsaved changes".into()
-        }
-    });
+    let left = app
+        .notice
+        .clone()
+        .unwrap_or_else(|| "Unsaved changes".into());
     let buttons = if app.is_dirty() {
         vec![
             button("Discard")
-                .style(button::secondary)
+                .style(secondary_button)
                 .on_press(Message::Discard)
                 .into(),
             button("Save")
-                .style(button::primary)
+                .style(primary_button)
                 .on_press_maybe((!app.saving).then_some(Message::Save))
                 .into(),
         ]
@@ -199,7 +278,7 @@ fn with_config<'a>(
         (Err(e), _) => column![
             text(e.as_str()),
             button("Reload")
-                .style(button::secondary)
+                .style(secondary_button)
                 .on_press(Message::Reload)
         ]
         .spacing(12)
@@ -209,162 +288,162 @@ fn with_config<'a>(
 }
 
 fn status(app: &App) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(12);
-    if let Some(n) = &app.notice {
-        col = col.push(card(text(n.as_str())).width(Length::Fill));
-    }
-    let problem = match &app.status {
-        Err(e) => Some(e.clone()),
-        Ok(s) => s
-            .last_apply
-            .as_ref()
-            .and_then(|a| a.error.as_ref())
-            .map(|e| format!("Applying the profile failed: {e}")),
-    };
-    if let Some(p) = problem {
-        col = col.push(card(text(p)).width(Length::Fill));
-    }
+    responsive(move |size| {
+        let mut col = Column::new().spacing(12);
+        if let Some(n) = &app.notice {
+            col = col.push(card(text(n.as_str())).width(Length::Fill));
+        }
+        let problem = match &app.status {
+            Err(e) => Some(e.clone()),
+            Ok(s) => s
+                .last_apply
+                .as_ref()
+                .and_then(|a| a.error.as_ref())
+                .map(|e| format!("Applying the profile failed: {e}")),
+        };
+        if let Some(p) = problem {
+            col = col.push(card(text(p)).width(Length::Fill));
+        }
+        col = col.push(mode_row(app));
+        col = col.push(readings(app, size.width < STATUS_NARROW));
+        scrollable(col).into()
+    })
+    .into()
+}
 
+fn mode_row(app: &App) -> Element<'_, Message> {
     let st = app.status.as_ref().ok();
     let mode = st.map(|s| s.mode);
     let active = st.map(|s| s.active_profile.as_str());
     let picker: Element<'_, Message> = match (st, app.loaded.as_ref()) {
-        (Some(s), Ok(l)) if s.mode == Mode::Manual => pick_list(
+        (Some(s), Ok(l)) if s.mode == Mode::Manual => pick(
             profile_opts(&l.cfg),
-            Some(profile_opt(&s.active_profile)),
+            profile_opt(&s.active_profile),
             |o: Opt<String>| Message::PickManual(o.value),
-        )
-        .into(),
+        ),
         _ => disabled_pick(active.map_or_else(|| "–".into(), edit::display_name)),
     };
     let to_msg = |m: Mode| match m {
         Mode::Auto => Message::ModeAuto,
         Mode::Manual => Message::ModeManual,
     };
-    col = col.push(
-        card(
-            row![
-                title("Mode"),
-                radio("Auto", Mode::Auto, mode, to_msg),
-                radio("Manual", Mode::Manual, mode, to_msg),
-                picker
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill),
-    );
-
-    col = col.push(readings(app));
-    scrollable(col).into()
+    card(
+        row![
+            title("Mode"),
+            radio("Auto", Mode::Auto, mode, to_msg),
+            radio("Manual", Mode::Manual, mode, to_msg),
+            picker
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .into()
 }
 
-#[expect(clippy::cast_precision_loss, reason = "watts and °C are small")]
-fn readings(app: &App) -> Element<'_, Message> {
+#[expect(clippy::cast_precision_loss, reason = "watts are small")]
+fn readings(app: &App, narrow: bool) -> Element<'_, Message> {
+    let now = Instant::now();
     let st = app.status.as_ref().ok();
-    let mut parts: Vec<Element<'_, Message>> = Vec::new();
     let fast_max = app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w);
     let power_max = axis_max(fast_max, 5);
-    let power_now = st.and(app.power.fresh(Instant::now()));
-    let gauge = |label, g: Gauge| {
+    let gauge = |label, g: Gauge| -> Element<'_, Message> {
         card(column![title(label), canvas(g).width(Length::Fill).height(190)].spacing(4))
             .width(Length::Fill)
+            .into()
     };
-    parts.push(Element::from(
-        row![
-            gauge(
-                "Temperature",
-                Gauge {
-                    value: app.temp.fresh(Instant::now()),
-                    max: 100.0,
-                    unit: "°C",
-                    decimals: 0,
-                }
-            ),
-            gauge(
-                "Power usage",
-                Gauge {
-                    value: power_now,
-                    max: power_max as f32,
-                    unit: "Watts",
-                    decimals: 1,
-                }
-            ),
-        ]
-        .spacing(12),
-    ));
-
-    let now = Instant::now();
-    let profile: Option<&Profile> = app.active_profile();
-    let graph = |label, g: Graph| {
+    let graph = |label, g: Graph| -> Element<'_, Message> {
         card(column![title(label), canvas(g).width(Length::Fill).height(180)].spacing(4))
             .width(Length::Fill)
+            .into()
     };
-    parts.push(Element::from(
-        row![
-            graph(
-                "Temperature",
-                Graph {
-                    points: app.temp.points(now),
-                    y_min: 20,
-                    y_max: 100,
-                    step: 20,
-                    limit: profile.map(|p| p.temp_c as f32),
-                    unit: "°C",
-                }
-            ),
-            graph(
-                "Power usage",
-                Graph {
-                    points: if st.is_some() {
-                        app.power.points(now)
-                    } else {
-                        vec![]
-                    },
-                    y_min: 0,
-                    y_max: power_max,
-                    step: 5,
-                    limit: profile.map(|p| p.stapm_w as f32),
-                    unit: "W",
-                }
-            ),
-        ]
-        .spacing(12),
-    ));
-    Column::with_children(parts).spacing(12).into()
+    let gauges = pair(
+        gauge(
+            "Temperature",
+            Gauge {
+                value: app.temp.fresh(now),
+                max: 100.0,
+                unit: "°C",
+                decimals: 0,
+            },
+        ),
+        gauge(
+            "Power usage",
+            Gauge {
+                value: st.and(app.power.fresh(now)),
+                max: power_max as f32,
+                unit: "Watts",
+                decimals: 1,
+            },
+        ),
+        narrow,
+    );
+    let graphs = pair(
+        graph(
+            "Temperature",
+            Graph {
+                points: app.temp.points(now),
+                y_min: 20,
+                y_max: 100,
+                step: 20,
+                unit: "°C",
+            },
+        ),
+        graph(
+            "Power usage",
+            Graph {
+                points: if st.is_some() {
+                    app.power.points(now)
+                } else {
+                    vec![]
+                },
+                y_min: 0,
+                y_max: power_max,
+                step: 5,
+                unit: "W",
+            },
+        ),
+        narrow,
+    );
+    column![gauges, graphs].spacing(12).into()
 }
 
 fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
-    let new = button(
-        row![icon(Icon::Plus, 14.0), text("New")]
-            .spacing(6)
-            .align_y(Alignment::Center),
-    )
-    .padding([4, 10])
-    .style(button::secondary)
-    .on_press(Message::New);
-    let header = row![title("Profiles"), space::horizontal(), new]
-        .align_y(Alignment::Center)
-        .padding([4, 4]);
-    let items = cfg.profiles.keys().map(|name| profile_row(app, cfg, name));
-    let list = card(
-        column![
-            header,
-            rule::horizontal(1),
-            scrollable(Column::with_children(items).spacing(2)).height(Length::Fill)
-        ]
-        .spacing(6),
-    )
-    .padding(6)
-    .width(250);
-
-    let editor: Element<'a, Message> = match cfg.profiles.get(&app.selected) {
-        Some(p) => editor(&app.selected, p, &loaded.env),
-        None => space().into(),
-    };
-    row![list, card(editor).width(Length::Fill)]
-        .spacing(12)
-        .into()
+    responsive(move |size| {
+        let narrow = size.width < PROFILES_NARROW;
+        let new = button(
+            row![icon(Icon::Plus, 14.0), text("New")]
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .style(secondary_button)
+        .on_press(Message::New);
+        let header = row![title("Profiles"), space::horizontal(), new]
+            .align_y(Alignment::Center)
+            .padding([4, 4]);
+        let items = cfg.profiles.keys().map(|name| profile_row(app, cfg, name));
+        let list = card(
+            column![
+                header,
+                rule::horizontal(1),
+                scrollable(Column::with_children(items).spacing(2)).height(Length::Fill)
+            ]
+            .spacing(6),
+        )
+        .padding(6);
+        let editor = card(match cfg.profiles.get(&app.selected) {
+            Some(p) => editor(&app.selected, p, &loaded.env),
+            None => space().into(),
+        })
+        .width(Length::Fill);
+        if narrow {
+            scrollable(column![list.width(Length::Fill).height(220), editor].spacing(12)).into()
+        } else {
+            row![list.width(250), scrollable(editor)].spacing(12).into()
+        }
+    })
+    .into()
 }
 
 fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, Message> {
@@ -407,7 +486,7 @@ fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, 
         .style(move |t: &Theme, s| {
             let mut style = button::text(t, s);
             if selected {
-                style.background = Some(t.extended_palette().background.weak.color.into());
+                style.background = Some(surfaces(t).well.into());
             }
             style.border.radius = 6.0.into();
             style
@@ -423,10 +502,10 @@ fn editor<'a>(name: &'a str, p: &'a Profile, env: &Envelope) -> Element<'a, Mess
         space::horizontal()
     ]
     .align_y(Alignment::Center);
-    if edit::is_builtin(name) {
+    if edit::changed_from_default(name, p) {
         head = head.push(
             button("Reset to default")
-                .style(button::secondary)
+                .style(secondary_button)
                 .on_press(Message::Reset),
         );
     }
@@ -481,44 +560,54 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
         value: Some(k.clone()),
         label: edit::display_name(k),
     });
-    let low = pick_list(low_opts, Some(low_sel), |o| Message::SetLowBattery(o.value));
+    let low = pick(low_opts, low_sel, |o| Message::SetLowBattery(o.value));
     let pct = d.low_battery_percent.unwrap_or(20);
     let pct_opt = |n: u8| Opt {
         value: n,
         label: format!("{n} %"),
     };
-    let low_at: Element<'_, Message> = if d.low_battery_profile.is_some() {
-        pick_list(
+    let low_at = if d.low_battery_profile.is_some() {
+        pick(
             edit::choices_with(&edit::LOW_BATTERY_CHOICES, pct)
                 .into_iter()
                 .map(pct_opt)
-                .collect::<Vec<_>>(),
-            Some(pct_opt(pct)),
+                .collect(),
+            pct_opt(pct),
             |o| Message::SetLowPercent(o.value),
         )
-        .into()
     } else {
         disabled_pick(pct_opt(pct).label)
     };
-    (low.into(), low_at)
+    (low, low_at)
 }
 
 fn settings<'a>(app: &'a App, _loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
+    responsive(move |size| settings_rows(app, cfg, size.width < SETTINGS_NARROW)).into()
+}
+
+fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a, Message> {
     let d = &cfg.daemon;
     let field = |label: &'static str, control: Element<'a, Message>| -> Element<'a, Message> {
-        row![text(label).width(220), control]
-            .spacing(12)
-            .padding([12, 0])
-            .align_y(Alignment::Center)
-            .into()
+        if narrow {
+            column![text(label), control]
+                .spacing(6)
+                .padding([12, 0])
+                .into()
+        } else {
+            row![text(label).width(220), control]
+                .spacing(12)
+                .padding([12, 0])
+                .align_y(Alignment::Center)
+                .into()
+        }
     };
     let seg = |label: &'static str, t: ThemePref| {
         button(label)
             .padding([5, 14])
             .style(if app.prefs.theme == t {
-                button::primary
+                primary_button
             } else {
-                button::secondary
+                secondary_button
             })
             .on_press(Message::SetTheme(t))
     };
@@ -526,26 +615,25 @@ fn settings<'a>(app: &'a App, _loaded: &'a Loaded, cfg: &'a Config) -> Element<'
         seg("System", ThemePref::System),
         seg("Light", ThemePref::Light),
         seg("Dark", ThemePref::Dark)
-    ];
-    let ac = pick_list(profile_opts(cfg), Some(profile_opt(&d.ac_profile)), |o| {
+    ]
+    .spacing(6);
+    let ac = pick(profile_opts(cfg), profile_opt(&d.ac_profile), |o| {
         Message::SetAc(o.value)
     });
-    let battery = pick_list(
-        profile_opts(cfg),
-        Some(profile_opt(&d.battery_profile)),
-        |o| Message::SetBattery(o.value),
-    );
+    let battery = pick(profile_opts(cfg), profile_opt(&d.battery_profile), |o| {
+        Message::SetBattery(o.value)
+    });
     let (low, low_at) = low_battery(cfg);
     let secs_opt = |n: u64| Opt {
         value: n,
         label: format!("{n} s"),
     };
-    let reapply = pick_list(
+    let reapply = pick(
         edit::choices_with(&edit::REAPPLY_CHOICES, d.reapply_interval_secs)
             .into_iter()
             .map(secs_opt)
-            .collect::<Vec<_>>(),
-        Some(secs_opt(d.reapply_interval_secs)),
+            .collect(),
+        secs_opt(d.reapply_interval_secs),
         |o| Message::SetReapply(o.value),
     );
     let default_mode = row![
@@ -565,11 +653,11 @@ fn settings<'a>(app: &'a App, _loaded: &'a Loaded, cfg: &'a Config) -> Element<'
     .spacing(16);
     let rows = [
         field("Theme", theme.into()),
-        field("Profile on AC", ac.into()),
-        field("Profile on battery", battery.into()),
+        field("Profile on AC", ac),
+        field("Profile on battery", battery),
         field("Profile on low battery", low),
         field("Low battery at", low_at),
-        field("Reapply limits every", reapply.into()),
+        field("Reapply limits every", reapply),
         field("Default mode", default_mode.into()),
     ];
     let mut col = Column::new();
