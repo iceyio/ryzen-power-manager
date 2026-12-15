@@ -41,8 +41,9 @@ fn info_value(info: &Info, key: &str) -> Option<f32> {
     info.values.get(key).map(|v| *v as f32)
 }
 
+/// Socket power, or the fast power reading on chips without it (Picasso).
 pub fn power_from_info(info: &Info) -> Option<f32> {
-    info_value(info, "SOCKET POWER")
+    info_value(info, "SOCKET POWER").or_else(|| info_value(info, "PPT VALUE FAST"))
 }
 
 pub fn temp_from_info(info: &Info) -> Option<f32> {
@@ -157,6 +158,14 @@ mod tests {
         h.push(t0, 4.5);
         assert_eq!(h.fresh(t0 + Duration::from_secs(5)), Some(4.5));
         assert_eq!(h.fresh(t0 + MAX_AGE + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn power_falls_back_when_socket_power_is_missing() {
+        // Picasso (Ryzen 3000 mobile) has no SOCKET POWER row.
+        let info =
+            tdp_core::ryzenadj::parse_info("| STAPM VALUE | 5.0 | |\n| PPT VALUE FAST | 3.8 | |\n");
+        assert_eq!(power_from_info(&info), Some(3.8));
     }
 
     #[test]
