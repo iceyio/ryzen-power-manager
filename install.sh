@@ -1,21 +1,140 @@
 #!/usr/bin/env bash
-# Installs ryzen-tdp-manager on Arch Linux from the latest GitHub release.
+# Installs ryzen-tdp-manager from the latest GitHub release on a systemd Linux
+# distribution: the pacman package on Arch and its derivatives, static
+# binaries under /usr/local everywhere else (Debian, Ubuntu, Fedora, openSUSE
+# and their derivatives can also have ryzenadj built for them).
 #
-# It installs the package with pacman, adds you to the 'tdp' group, checks
-# that ryzenadj can reach the SMU (offering to add iomem=relaxed to GRUB),
-# and starts the tdpd service. Run it as your normal user; it uses sudo.
+# It installs ryzenadj if it is missing (from the AUR on Arch, otherwise built
+# from a pinned, checksummed source release), adds you to the 'tdp' group,
+# checks that ryzenadj can reach the SMU (offering to add iomem=relaxed to
+# GRUB) and starts the tdpd service. Run it as your normal user; it uses sudo.
 #
-# Usage: ./install.sh [path/to/ryzen-tdp-manager-x86_64.pkg.tar.zst]
+# Usage: curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
+#    or: bash install.sh [ryzen-tdp-manager-x86_64.pkg.tar.zst | ryzen-tdp-manager-x86_64-linux.tar.gz]
 set -euo pipefail
 
-PKG_URL=https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/ryzen-tdp-manager-x86_64.pkg.tar.zst
+RELEASE_URL=https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download
 CONFIG=/etc/ryzen-tdp-manager/config.toml
+PREFIX=/usr/local
+RYZENADJ_VERSION=0.19.0
+RYZENADJ_SHA256=d1998b6c2d1b564f5d43c786cbf764ca9a1d8bb213e2001f98f611ead3087c7e
 
 say() { printf '\033[1;32m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m==> %s\033[0m\n' "$*" >&2; }
 die() {
   printf '\033[1;31m==> %s\033[0m\n' "$*" >&2
   exit 1
+}
+
+# Prints the package manager this script can install build tools with, or
+# nothing.
+package_manager() {
+  local pm
+  for pm in pacman apt-get dnf zypper; do
+    if command -v "$pm" >/dev/null; then
+      echo "$pm"
+      return
+    fi
+  done
+}
+
+# Installs what building ryzenadj needs: C and C++ compilers, make, cmake,
+# pkg-config and the libpci headers.
+install_build_deps() {
+  say "Installing the tools needed to build ryzenadj"
+  case $1 in
+  pacman) sudo pacman -S --needed --noconfirm base-devel cmake pciutils ;;
+  apt-get)
+    sudo apt-get update
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake pkg-config libpci-dev
+    ;;
+  dnf) sudo dnf install -y gcc gcc-c++ make cmake pkgconf-pkg-config pciutils-devel ;;
+  zypper) sudo zypper --non-interactive install gcc gcc-c++ make cmake pkg-config pciutils-devel ;;
+  *) die "Cannot install ryzenadj's build tools here. Install ryzenadj (https://github.com/FlyGoat/RyzenAdj), then run this again." ;;
+  esac
+}
+
+# Builds ryzenadj from its pinned source release into $PREFIX/bin.
+build_ryzenadj() {
+  local work=$1
+  local src=$work/ryzenadj-$RYZENADJ_VERSION.tar.gz
+  say "Building ryzenadj $RYZENADJ_VERSION from source"
+  curl -fsSL --proto '=https' -o "$src" \
+    "https://github.com/FlyGoat/RyzenAdj/archive/refs/tags/v$RYZENADJ_VERSION.tar.gz"
+  echo "$RYZENADJ_SHA256  $src" | sha256sum -c --quiet - ||
+    die "The ryzenadj download does not match its checksum."
+  tar -C "$work" -xzf "$src"
+  cmake -S "$work/RyzenAdj-$RYZENADJ_VERSION" -B "$work/ryzenadj-build" -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake --build "$work/ryzenadj-build" -j "$(nproc)" >/dev/null
+  sudo install -Dm755 "$work/ryzenadj-build/ryzenadj" "$PREFIX/bin/ryzenadj"
+  say "Installed $PREFIX/bin/ryzenadj"
+}
+
+# Arch: the package depends on a pacman package that provides ryzenadj.
+ensure_ryzenadj_arch() {
+  local work=$1 helper
+  if pacman -T ryzenadj >/dev/null; then
+    return
+  fi
+  for helper in paru yay; do
+    if command -v "$helper" >/dev/null; then
+      say "Installing ryzenadj from the AUR with $helper"
+      "$helper" -S --needed ryzenadj
+      return
+    fi
+  done
+  say "Building the ryzenadj AUR package"
+  sudo pacman -S --needed --noconfirm base-devel
+  curl -fsSL --proto '=https' -o "$work/ryzenadj-aur.tar.gz" \
+    https://aur.archlinux.org/cgit/aur.git/snapshot/ryzenadj.tar.gz
+  tar -C "$work" -xzf "$work/ryzenadj-aur.tar.gz"
+  (cd "$work/ryzenadj" && makepkg -si --needed --noconfirm)
+}
+
+ensure_ryzenadj() {
+  if ! command -v ryzenadj >/dev/null; then
+    install_build_deps "$(package_manager)"
+    build_ryzenadj "$1"
+  fi
+}
+
+install_arch_package() {
+  local pkg=$1 work=$2
+  # pacman would replace a config left by an earlier manual install; keep it.
+  local kept=
+  if [[ -e $CONFIG ]] && ! pacman -Qo "$CONFIG" &>/dev/null; then
+    kept=$work/config.toml
+    cp "$CONFIG" "$kept"
+  fi
+  say "Installing the package"
+  # --overwrite only affects this package's own files (from a manual install).
+  sudo pacman -U --needed --overwrite '*' "$pkg"
+  if [[ -n $kept ]]; then
+    sudo install -m644 "$kept" "$CONFIG"
+    say "Kept your existing $CONFIG"
+  fi
+}
+
+# Installs the release tarball's files under $PREFIX and /etc.
+install_tarball() {
+  local tarball=$1 work=$2
+  local dir=$work/ryzen-tdp-manager-x86_64-linux
+  tar -C "$work" -xzf "$tarball"
+  [[ -x $dir/bin/tdpd ]] || die "$tarball is not a ryzen-tdp-manager release tarball."
+  say "Installing to $PREFIX"
+  sudo install -Dm755 "$dir"/bin/{tdpd,tdpctl,tdp-tray} -t "$PREFIX/bin/"
+  sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdpd.service" | sudo tee /etc/systemd/system/tdpd.service >/dev/null
+  sudo install -Dm644 "$dir/tdp.sysusers" /etc/sysusers.d/ryzen-tdp-manager.conf
+  sudo install -Dm644 "$dir/tdp-tray.desktop" /etc/xdg/autostart/tdp-tray.desktop
+  sudo install -Dm644 "$dir/ryzen-tdp-manager.png" "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
+  if [[ ! -e $CONFIG ]]; then
+    sudo install -Dm644 "$dir/config.toml" "$CONFIG"
+  elif ! cmp -s "$dir/config.toml" "$CONFIG"; then
+    sudo install -m644 "$dir/config.toml" "$CONFIG.new"
+    warn "Kept your $CONFIG; the new default config is in $CONFIG.new"
+  fi
+  sudo systemd-sysusers /etc/sysusers.d/ryzen-tdp-manager.conf
+  sudo systemctl daemon-reload
 }
 
 # Adds iomem=relaxed to GRUB_CMDLINE_LINUX_DEFAULT in a copy of
@@ -31,6 +150,17 @@ add_iomem_param() {
     "$file"
 }
 
+# Rewrites grub.cfg after /etc/default/grub changed, the way the distro does.
+regenerate_grub() {
+  if command -v update-grub >/dev/null; then
+    sudo update-grub
+  elif command -v grub2-mkconfig >/dev/null; then
+    sudo grub2-mkconfig -o /boot/grub2/grub.cfg
+  else
+    sudo grub-mkconfig -o /boot/grub/grub.cfg
+  fi
+}
+
 # Explains how to give ryzenadj SMU access; may edit GRUB. Sets need_reboot.
 smu_access_help() {
   if [[ -d /sys/kernel/ryzen_smu_drv ]] || grep -qw iomem=relaxed /proc/cmdline; then
@@ -39,26 +169,37 @@ smu_access_help() {
   fi
   if grep -qE '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown 2>/dev/null; then
     warn "Kernel lockdown is on (Secure Boot?), so iomem=relaxed will not help."
-    warn "Install the ryzen_smu module instead (AUR: ryzen_smu-dkms-git)."
+    warn "Install the ryzen_smu kernel module instead (https://github.com/amkillam/ryzen_smu)."
     return
   fi
-  local manual="Add iomem=relaxed to your kernel command line, or install ryzen_smu-dkms-git, then reboot."
-  if [[ ! -f /etc/default/grub ]] || ! command -v grub-mkconfig >/dev/null; then
+  local manual="Add iomem=relaxed to your kernel command line, or install the ryzen_smu kernel module, then reboot."
+  local grubby=
+  command -v grubby >/dev/null && grubby=1
+  local grub_tool=
+  command -v update-grub >/dev/null || command -v grub2-mkconfig >/dev/null ||
+    command -v grub-mkconfig >/dev/null && grub_tool=1
+  if [[ -z $grubby ]] && [[ ! -f /etc/default/grub || -z $grub_tool ]]; then
     warn "$manual"
     return
   fi
   echo "ryzenadj needs SMU access to read live values (and, on some chips, to apply limits)."
   echo "Adding iomem=relaxed lets root map more physical memory through /dev/mem."
   local answer=n
-  if (: </dev/tty) 2>/dev/null; then
-    read -rp "Add iomem=relaxed to GRUB now? [y/N] " answer </dev/tty || answer=n
-  fi
+  read -rp "Add iomem=relaxed to your boot loader now? [y/N] " answer || answer=n
   if [[ $answer != [yY]* ]]; then
     warn "$manual"
     return
   fi
+  if [[ -n $grubby ]]; then
+    sudo grubby --update-kernel=ALL --args=iomem=relaxed
+    say "Added iomem=relaxed to every installed kernel."
+    need_reboot=1
+    return
+  fi
   local tmp
   tmp=$(mktemp)
+  # The copy stays ours; only reading the original needs root.
+  # shellcheck disable=SC2024
   sudo cat /etc/default/grub >"$tmp"
   if ! add_iomem_param "$tmp"; then
     rm -f "$tmp"
@@ -70,38 +211,41 @@ smu_access_help() {
   fi
   sudo cp "$tmp" /etc/default/grub
   rm -f "$tmp"
-  sudo grub-mkconfig -o /boot/grub/grub.cfg
+  regenerate_grub
   say "Added iomem=relaxed (backup: /etc/default/grub.before-iomem)."
   need_reboot=1
 }
 
 main() {
   [[ $EUID -ne 0 ]] || die "Run this as your normal user, not root; it uses sudo when needed."
-  command -v pacman >/dev/null || die "This installer is for Arch Linux. See the README for a manual install."
-  command -v ryzenadj >/dev/null || die "ryzenadj is not installed. Install it from the AUR first, e.g.: yay -S ryzenadj"
+  [[ $(uname -m) == x86_64 ]] || die "Only x86_64 is supported."
+  grep -q '^vendor_id.*AuthenticAMD' /proc/cpuinfo || die "This is not an AMD CPU."
+  [[ -d /run/systemd/system ]] || die "tdpd runs as a systemd service, and this system does not use systemd."
+  command -v sudo >/dev/null || die "sudo is required."
   sudo -v
 
-  local pkg=${1:-} workdir
-  workdir=$(mktemp -d)
-  trap 'rm -rf "$workdir"' EXIT
-  if [[ -z $pkg ]]; then
-    pkg=$workdir/ryzen-tdp-manager-x86_64.pkg.tar.zst
-    say "Downloading the latest release"
-    curl -fL --proto '=https' -o "$pkg" "$PKG_URL"
-  fi
+  local file=${1:-} work
+  work=$(mktemp -d)
+  # Expanded now: $work is gone by the time the trap runs.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'" EXIT
 
-  # pacman would replace a config left by an earlier manual install; keep it.
-  local kept=
-  if [[ -e $CONFIG ]] && ! pacman -Qo "$CONFIG" &>/dev/null; then
-    kept=$workdir/config.toml
-    cp "$CONFIG" "$kept"
-  fi
-  say "Installing the package"
-  # --overwrite only affects this package's own files (from a manual install).
-  sudo pacman -U --needed --overwrite '*' "$pkg"
-  if [[ -n $kept ]]; then
-    sudo install -m644 "$kept" "$CONFIG"
-    say "Kept your existing $CONFIG"
+  if [[ $file == *.pkg.tar.zst || (-z $file && $(package_manager) == pacman) ]]; then
+    ensure_ryzenadj_arch "$work"
+    if [[ -z $file ]]; then
+      file=$work/ryzen-tdp-manager-x86_64.pkg.tar.zst
+      say "Downloading the latest release"
+      curl -fL --proto '=https' -o "$file" "$RELEASE_URL/ryzen-tdp-manager-x86_64.pkg.tar.zst"
+    fi
+    install_arch_package "$file" "$work"
+  else
+    ensure_ryzenadj "$work"
+    if [[ -z $file ]]; then
+      file=$work/ryzen-tdp-manager-x86_64-linux.tar.gz
+      say "Downloading the latest release"
+      curl -fL --proto '=https' -o "$file" "$RELEASE_URL/ryzen-tdp-manager-x86_64-linux.tar.gz"
+    fi
+    install_tarball "$file" "$work"
   fi
 
   local need_relogin=
@@ -116,16 +260,22 @@ main() {
 
   say "Checking that ryzenadj can reach the SMU"
   local info
-  info=$(sudo ryzenadj --info 2>&1 || true)
+  info=$(sudo "$(command -v ryzenadj)" --info 2>&1 || true)
   if grep -qi 'STAPM LIMIT' <<<"$info"; then
     say "ryzenadj can read the power table."
   else
     smu_access_help
   fi
 
-  say "Starting tdpd"
-  sudo systemctl enable tdpd.service
-  sudo systemctl restart tdpd.service
+  if tdpctl detect; then
+    say "Starting tdpd"
+    sudo systemctl enable tdpd.service
+    sudo systemctl restart tdpd.service
+  else
+    warn "This CPU is not supported by default, so tdpd was not started."
+    warn "To try anyway, set force = true under [advanced] in $CONFIG, then run:"
+    warn "  sudo systemctl enable --now tdpd.service"
+  fi
 
   case ${XDG_CURRENT_DESKTOP:-} in
   *KDE* | *GNOME* | *XFCE* | *LXQt* | *Cinnamon* | *MATE* | *Budgie*) ;;
@@ -137,7 +287,12 @@ main() {
   [[ -z $need_reboot ]] || warn "Reboot so iomem=relaxed takes effect."
 }
 
-# Run main unless sourced (tests source this file for add_iomem_param).
+# Run main unless sourced (tests source this file). When piped into bash, the
+# script itself is on stdin, so commands get the terminal instead.
 if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then
-  main "$@"
+  if (: </dev/tty) 2>/dev/null; then
+    main "$@" </dev/tty
+  else
+    main "$@" </dev/null
+  fi
 fi

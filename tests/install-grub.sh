@@ -3,7 +3,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-# shellcheck source=../install.sh
+# shellcheck source=install.sh
 source "$root/install.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

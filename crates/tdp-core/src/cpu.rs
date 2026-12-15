@@ -7,7 +7,8 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CpuClass {
-    /// U / C suffix and most "Ryzen AI" chips: 15 W class.
+    /// U / C suffix, most "Ryzen AI" chips, Z-series handhelds and the
+    /// suffix-less Ryzen 200 series: 15 W class.
     U,
     /// H / HS suffix and "Ryzen AI Max": 35 W class.
     H,
@@ -69,11 +70,24 @@ pub fn classify(model: &str) -> CpuClass {
             CpuClass::U
         };
     }
+    // Handhelds: "Ryzen Z1 Extreme", "Ryzen Z2 Go" (configurable 6-35 W).
+    if tokens[0].starts_with('Z') && tokens[0][1..].starts_with(|c: char| c.is_ascii_digit()) {
+        return CpuClass::U;
+    }
     let Some(number) = tokens
         .iter()
         .find(|t| t.len() >= 4 && t.starts_with(|c: char| c.is_ascii_digit()))
     else {
-        return CpuClass::Unknown;
+        // Ryzen 200 series ("Ryzen 7 260") has no suffix. Some are 35-54 W
+        // parts, but the U envelope is the safe choice for all of them.
+        let ryzen_200 = tokens
+            .iter()
+            .any(|t| t.len() == 3 && t.bytes().all(|b| b.is_ascii_digit()));
+        return if ryzen_200 {
+            CpuClass::U
+        } else {
+            CpuClass::Unknown
+        };
     };
     match number.trim_start_matches(|c: char| c.is_ascii_digit()) {
         "U" | "C" => CpuClass::U,
@@ -137,7 +151,17 @@ mod tests {
                 "AMD Ryzen Threadripper 3970X 32-Core Processor",
                 CpuClass::Desktop,
             ),
-            ("AMD Ryzen Z1 Extreme", CpuClass::Unknown),
+            ("AMD Ryzen Z1 Extreme", CpuClass::U),
+            ("AMD Ryzen Z1", CpuClass::U),
+            ("AMD Ryzen Z2 Go", CpuClass::U),
+            ("AMD Ryzen AI Z2 Extreme", CpuClass::U),
+            ("AMD Ryzen 7 260 w/ Radeon 780M Graphics", CpuClass::U),
+            ("AMD Ryzen 5 220 w/ Radeon 740M Graphics", CpuClass::U),
+            ("AMD Ryzen 7 8840U w/ Radeon 780M Graphics", CpuClass::U),
+            ("AMD Ryzen 7 7735HS with Radeon Graphics", CpuClass::H),
+            ("AMD Ryzen 3 7320U with Radeon Graphics", CpuClass::U),
+            ("AMD Ryzen 7 2700U with Radeon Vega Mobile Gfx", CpuClass::U),
+            ("AMD Ryzen Zen", CpuClass::Unknown),
             (
                 "Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz",
                 CpuClass::Unknown,

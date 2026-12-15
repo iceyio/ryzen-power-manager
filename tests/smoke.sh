@@ -81,9 +81,9 @@ wait_last "$BALANCED"
 echo "== set pins a profile"
 ctl set turbo >/dev/null
 wait_last "$TURBO"
-ctl --json status | grep -q '"mode": "manual"' || fail "mode not manual"
-ctl status | grep -q "STAPM LIMIT" || fail "status lacks live values"
-ctl list | grep -q '^\* turbo' || fail "list does not mark turbo"
+grep -q '"mode": "manual"' <<<"$(ctl --json status)" || fail "mode not manual"
+grep -q "STAPM LIMIT" <<<"$(ctl status)" || fail "status lacks live values"
+grep -q '^\* turbo' <<<"$(ctl list)" || fail "list does not mark turbo"
 
 echo "== unknown profiles are rejected"
 calls=$(wc -l <"$FAKE_RYZENADJ_LOG")
@@ -122,7 +122,7 @@ echo "== a failed apply makes tdpctl exit non-zero"
 # A set within 2 s of the last apply is deferred and reports success. Wait
 # until no apply is pending, then past the 2 s gap, so the set runs at once.
 for _ in $(seq 50); do
-  ctl --json status | grep -q '"apply_pending": false' && break
+  grep -q '"apply_pending": false' <<<"$(ctl --json status)" && break
   sleep 0.1
 done
 sleep 2.1

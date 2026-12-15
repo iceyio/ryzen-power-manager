@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `install.sh` works on any systemd x86_64 distribution and can be piped
+  straight into `bash`. Arch keeps the pacman package; other distributions get
+  static (musl) binaries under `/usr/local` from the new
+  `ryzen-tdp-manager-x86_64-linux.tar.gz` release asset.
+- `install.sh` installs `ryzenadj` when it is missing: from the AUR on Arch
+  (with `paru`, `yay` or `makepkg`), otherwise built from the pinned and
+  checksummed v0.19.0 source with build tools from `apt-get`, `dnf` or
+  `zypper`.
+- `install.sh` adds `iomem=relaxed` with `grubby` (Fedora) or `update-grub` /
+  `grub2-mkconfig` where those are the distribution's GRUB tools.
+- CPU detection: Ryzen Z-series handhelds and the suffix-less Ryzen 200 series
+  (e.g. Ryzen 7 260) use the U (15 W) envelope instead of needing `force`.
+- CI runs the installer in Debian, Ubuntu, Fedora, openSUSE and Arch
+  containers, and shellcheck on every script.
+
 - `tdpd`: optional `low_battery_percent` and `low_battery_profile` in
   `[daemon]`. In auto mode on battery, the daemon switches to the low-battery
   profile at or below that charge and back once it is 5 points higher or AC
@@ -17,6 +32,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `install.sh` no longer fails at exit under `set -u` (its cleanup trap used a
+  variable that had gone out of scope), and it gives the terminal to `pacman`,
+  `sudo` and prompts when piped into `bash`.
+- `tests/smoke.sh`: `grep -q` no longer races `pipefail`.
 - `tdp-tray`: no longer exits when it starts before the panel that hosts tray
   icons (common with compositor autostart); it waits and registers once the
   host appears.

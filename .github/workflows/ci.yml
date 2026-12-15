@@ -18,6 +18,48 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --locked && tests/smoke.sh
       - run: tests/install-grub.sh
+      - run: shellcheck -x install.sh tests/*.sh packaging/*.sh tests/fake-ryzenadj
+
+  tarball:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/make-tarball.sh .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tarball
+          path: ryzen-tdp-manager-x86_64-linux.tar.gz
+
+  # install.sh's non-Arch path on each distro family it supports.
+  installer:
+    needs: tarball
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:stable, ubuntu:latest, fedora:latest, opensuse/tumbleweed, archlinux:latest]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install the test's own tools
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update && apt-get install -y curl ca-certificates
+          elif command -v dnf >/dev/null; then
+            dnf install -y curl tar gzip diffutils
+          elif command -v zypper >/dev/null; then
+            zypper --non-interactive install curl tar gzip diffutils
+          elif command -v pacman >/dev/null; then
+            pacman -Sy --noconfirm --needed curl tar gzip diffutils
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tarball
+      - run: tests/install-distro.sh ryzen-tdp-manager-x86_64-linux.tar.gz
 
   msrv:
     runs-on: ubuntu-latest

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Runs install.sh's non-Arch install path in a distro container, as root:
+# installs build tools with the distro's package manager, builds ryzenadj from
+# its pinned source, installs the release tarball, then checks the result.
+# Containers do not run systemd, so systemctl and systemd-sysusers are stubs.
+# Usage: tests/install-distro.sh path/to/ryzen-tdp-manager-x86_64-linux.tar.gz
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+tarball=$(realpath "$1")
+# shellcheck source=install.sh
+source "$root/install.sh"
+
+sudo() { "$@"; }
+# sudo is a function here too, so these stubs do run through it.
+# shellcheck disable=SC2032
+systemctl() { echo "stub: systemctl $*"; }
+# shellcheck disable=SC2032
+systemd-sysusers() { echo "stub: systemd-sysusers $*"; }
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+work=$(mktemp -d)
+# shellcheck disable=SC2064
+trap "rm -rf '$work'" EXIT
+
+[[ -n $(package_manager) ]] || fail "no supported package manager found"
+ensure_ryzenadj "$work"
+install_tarball "$tarball" "$work"
+
+for bin in ryzenadj tdpd tdpctl tdp-tray; do
+  [[ -x /usr/local/bin/$bin ]] || fail "/usr/local/bin/$bin missing"
+done
+[[ $(command -v ryzenadj) == /usr/local/bin/ryzenadj ]] || fail "ryzenadj not on PATH"
+# --help exits before ryzenadj touches the hardware.
+help=$(ryzenadj --help 2>&1 || true)
+grep -qi usage <<<"$help" || fail "ryzenadj --help printed: $help"
+grep -qx 'ExecStart=/usr/local/bin/tdpd' /etc/systemd/system/tdpd.service || fail "unit ExecStart"
+grep -qx 'ExecReload=/usr/local/bin/tdpctl reload' /etc/systemd/system/tdpd.service || fail "unit ExecReload"
+for f in /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
+  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png; do
+  [[ -f $f ]] || fail "$f missing"
+done
+tdpctl check-config "$CONFIG" || fail "installed config is invalid"
+
+# A second install keeps an edited config and leaves the new default beside it.
+echo "# edited" >>"$CONFIG"
+install_tarball "$tarball" "$work"
+grep -qx '# edited' "$CONFIG" || fail "reinstall replaced an edited config"
+[[ -f $CONFIG.new ]] || fail "reinstall did not write $CONFIG.new"
+
+echo "PASS"

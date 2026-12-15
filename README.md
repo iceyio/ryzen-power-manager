@@ -22,23 +22,29 @@ Manage power and thermal limits on AMD Ryzen mobile APUs through a background da
 
 ## Install
 
-Install ryzenadj first:
-
 ```sh
-yay -S ryzenadj
+curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
 ```
 
-Run Installer:
+Run it as your normal user; it asks for `sudo` when needed. It works on systemd-based x86_64 distributions:
+
+- **Arch and derivatives** (Manjaro, EndeavourOS, CachyOS): installs the pacman package, with `ryzenadj` from the AUR (via `paru`/`yay` if present, otherwise `makepkg`).
+- **Debian, Ubuntu, Fedora, openSUSE and derivatives**: installs static binaries under `/usr/local`, building `ryzenadj` from a pinned, checksummed source release if it is missing.
+- **Anything else with systemd**: same as above, as long as `ryzenadj` is already installed.
+
+It then adds you to the `tdp` group, checks that `ryzenadj` can reach the SMU (offering to add `iomem=relaxed` through GRUB or `grubby`), and starts `tdpd`. To read the script before running it:
 
 ```sh
-curl -fLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
-bash install.sh
+curl -fsSLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
+less install.sh && bash install.sh
 ```
 
 <details>
-<summary>Build from source, other distributions, or uninstall</summary>
+<summary>Build from source or uninstall</summary>
 
 **Arch PKGBUILD:** `cd packaging && makepkg -si`
+
+**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`.
 
 **Uninstall (Arch):**
 
@@ -47,21 +53,17 @@ sudo systemctl disable --now tdpd.service
 sudo pacman -R ryzen-tdp-manager
 ```
 
-**Other Linux distributions** (requires stable Rust and `ryzenadj` in `PATH`):
+**Uninstall (other distributions):**
 
 ```sh
-cargo build --release
-sudo install -Dm755 target/release/{tdpd,tdpctl,tdp-tray} -t /usr/bin/
-sudo install -Dm644 packaging/tdpd.service /usr/lib/systemd/system/tdpd.service
-sudo install -Dm644 packaging/tdp.sysusers /usr/lib/sysusers.d/ryzen-tdp-manager.conf
-sudo install -Dm644 packaging/config.toml /etc/ryzen-tdp-manager/config.toml
-sudo install -Dm644 packaging/tdp-tray.desktop /etc/xdg/autostart/tdp-tray.desktop
-sudo install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png /usr/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png
-sudo systemd-sysusers
+sudo systemctl disable --now tdpd.service
+sudo rm /usr/local/bin/{tdpd,tdpctl,tdp-tray} /etc/systemd/system/tdpd.service \
+  /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
+  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png
 sudo systemctl daemon-reload
-tdpctl detect && tdpctl check-config
-sudo usermod -aG tdp "$USER"
-sudo systemctl enable --now tdpd.service
+# Optional: config, saved state, the ryzenadj the installer built, the tdp group.
+sudo rm -rf /etc/ryzen-tdp-manager /var/lib/ryzen-tdp-manager /usr/local/bin/ryzenadj
+sudo groupdel tdp
 ```
 
 </details>
@@ -139,9 +141,11 @@ temp_c = 90                  # temperature target (Tctl)
 
 | Class | Matches                      | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
 | ----- | ---------------------------- | ------ | ------------ | -------- | --------------------- |
-| U     | `…U`, `…C`, other `Ryzen AI` | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
+| U     | `…U`, `…C`, other `Ryzen AI`, `Ryzen Z…` handhelds, Ryzen 200 (`Ryzen 7 260`) | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
 | H     | `…H`, `…HS`, `Ryzen AI Max`  | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
 | HX    | `…HX`, `Ryzen AI 9 HX …`     | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
+
+Ryzen 200 names carry no suffix, so all of them get the U envelope, even 35–54 W parts such as the Ryzen 7 260. Raise `stapm_max_w` and `fast_max_w` in `[envelope]` if your laptop is built for more.
 
 ## Architecture
 
