@@ -184,10 +184,11 @@ impl Daemon {
         if let Some(p) = sensors::power_from_info(&info) {
             self.power_history.push(now, p);
         }
-        if temp_c.is_none()
-            && let Some(t) = sensors::temp_from_info(&info)
-        {
-            self.temp_history.push(now, t);
+        // No let-chains here: tdpd builds on Rust 1.85.
+        if temp_c.is_none() {
+            if let Some(t) = sensors::temp_from_info(&info) {
+                self.temp_history.push(now, t);
+            }
         }
     }
 
