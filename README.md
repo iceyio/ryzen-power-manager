@@ -18,7 +18,7 @@
 
 ---
 
-Manage power and thermal limits on AMD Ryzen mobile APUs through a background daemon, CLI, and system tray. Profiles are validated per CPU class and reapplied automatically after sleep, charger changes, and firmware resets.
+A small daemon that sets power and temperature limits on AMD Ryzen laptop chips through `ryzenadj`. You pick a profile from the CLI or the tray, and it gets applied again after sleep, when you plug in or unplug the charger, and when the firmware resets the limits on its own. Each profile is checked against what your CPU class can safely take.
 
 ## Install
 
@@ -33,7 +33,7 @@ curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/downloa
 
 **Arch PKGBUILD:** `cd packaging && makepkg -si`
 
-**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`. A local tarball skips the settings window; build it with `packaging/make-gui-tarball.sh` (`tdp-gui` needs Rust 1.88 or newer, the rest builds with 1.85).
+**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`. That tarball leaves out `tdp-gui`. To include it, build with `packaging/make-gui-tarball.sh` instead (`tdp-gui` needs Rust 1.88 or newer; everything else builds with 1.85).
 
 **Uninstall (Arch):**
 
@@ -72,17 +72,11 @@ tdpctl detect              # CPU class and envelope (no daemon needed)
 tdpctl check-config [PATH] # validate a config (no daemon needed)
 ```
 
-`tdp-tray` starts automatically on desktops that support XDG autostart and provides a StatusNotifierItem menu for switching profiles or toggling auto mode. Compositors and window managers that ignore XDG autostart (such as Hyprland, Sway, i3, or MangoWC) should launch `tdp-tray` from their startup config (e.g. `exec-once = tdp-tray`).
-
-## Settings window
-
-`tdp-gui` shows temperature and power usage, edits profiles, and changes the settings below. Open it from the tray's **Settings** item or from the app menu (**Ryzen TDP Manager**).
-
-Saving asks for the admin password once per session through polkit, then writes `/etc/ryzen-tdp-manager/config.toml` with `tdpctl apply-config` and reloads the daemon. It rewrites the whole file, so comments added by hand are not kept. Desktops such as KDE and GNOME run a polkit agent already; on Hyprland, Sway or i3, start one such as `hyprpolkitagent` or `polkit-gnome`.
+Hyprland, Sway, i3 and MangoWC don't run XDG autostart, so start `tdp-tray` from your compositor config (`exec-once = tdp-tray` on Hyprland).
 
 ## Configuration
 
-Edit `/etc/ryzen-tdp-manager/config.toml` as root, then validate and reload with `tdpctl check-config && tdpctl reload`.
+The config lives at `/etc/ryzen-tdp-manager/config.toml`. Edit it as root, then run `tdpctl check-config && tdpctl reload`.
 
 ```toml
 [daemon]
@@ -113,7 +107,7 @@ temp_c = 90                  # temperature target (Tctl)
 
 | Key                                          | Meaning                                                                                                                                                                       |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reapply_interval_secs`                      | Periodic reapply interval (minimum 30 s).                                                                                                                                     |
+| `reapply_interval_secs`                      | How often the active profile is reapplied (minimum 30 s).                                                                                                                     |
 | `ac_profile`, `battery_profile`              | Profiles used in `auto` mode; both must exist.                                                                                                                                |
 | `low_battery_percent`, `low_battery_profile` | Optional, set both or neither. In `auto` mode on battery, at or below this charge (1–95 %) the low-battery profile is used until the charge is 5 points higher or AC returns. |
 | `default_mode`                               | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                                                                      |
@@ -124,7 +118,7 @@ temp_c = 90                  # temperature target (Tctl)
 | `temp_c`                                     | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                                                                    |
 | `vrm_current_a`, `vrm_max_current_a`         | Optional VDD current limits in amps; only sent when set.                                                                                                                      |
 
-**Default profiles** (U class, e.g. Ryzen 5 3500U):
+Default profiles, for a U-class chip like the Ryzen 5 3500U:
 
 | Profile       | STAPM / slow / fast | Temp  | Notes                                |
 | ------------- | ------------------- | ----- | ------------------------------------ |
@@ -134,7 +128,7 @@ temp_c = 90                  # temperature target (Tctl)
 | `performance` | 20 / 22 / 25 W      | 90 °C | Above stock                          |
 | `turbo`       | 25 / 25 / 30 W      | 90 °C | Well above stock; watch temperatures |
 
-**CPU classes and default envelopes** (detected from `/proc/cpuinfo`; desktop/unknown CPUs require `force = true`):
+The CPU class is read from `/proc/cpuinfo` and sets the allowed range for every profile. Desktop and unknown CPUs need `force = true`.
 
 | Class | Matches                                                                       | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
 | ----- | ----------------------------------------------------------------------------- | ------ | ------------ | -------- | --------------------- |
@@ -142,28 +136,4 @@ temp_c = 90                  # temperature target (Tctl)
 | H     | `…H`, `…HS`, `Ryzen AI Max`                                                   | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
 | HX    | `…HX`, `Ryzen AI 9 HX …`                                                      | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
 
-Ryzen 200 names carry no suffix, so all of them get the U envelope, even 35–54 W parts such as the Ryzen 7 260. Raise `stapm_max_w` and `fast_max_w` in `[envelope]` if your laptop is built for more.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    tray[tdp-tray] -- NDJSON --> sock
-    ctl[tdpctl] -- NDJSON --> sock
-    sock[/"/run/ryzen-tdp-manager/tdpd.sock<br/>0660 root:tdp"/] --> d
-    subgraph d[tdpd, root]
-        loop[event loop, 2 s tick]
-    end
-    cfg[(config.toml<br/>root-owned)] --> d
-    d <--> state[(state.json)]
-    ps[/"/sys/class/power_supply"/] --> loop
-    clk[BOOTTIME − MONOTONIC<br/>resume detection] --> loop
-    d -- argv, no shell --> ra[ryzenadj] --> smu[SMU]
-```
-
-| Crate             | Role                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/tdp-core` | CPU detection, envelopes, config/validation, `ryzenadj` argv builder and `--info` parser, `Backend` trait, IPC types, AC and resume helpers. |
-| `crates/tdpd`     | Root daemon: Unix socket server, event loop, and state persistence.                                                                          |
-| `crates/tdpctl`   | Command-line client.                                                                                                                         |
-| `crates/tdp-tray` | StatusNotifierItem system tray (`ksni`).                                                                                                     |
+Ryzen 200 names have no suffix, so they all get the U envelope, including 35–54 W parts like the Ryzen 7 260. If your laptop is built for more, raise `stapm_max_w` and `fast_max_w` in `[envelope]`.
