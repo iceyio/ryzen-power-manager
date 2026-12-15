@@ -1,5 +1,6 @@
 //! tdpctl: command-line client for tdpd.
 
+mod apply;
 mod output;
 
 use anyhow::bail;
@@ -7,6 +8,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use tdp_core::apply::exit;
 use tdp_core::config::{Config, ConfigError};
 use tdp_core::envelope::Envelope;
 use tdp_core::ipc::{self, Request, Response};
@@ -50,6 +52,8 @@ enum Command {
         #[arg(default_value = tdp_core::DEFAULT_CONFIG_PATH)]
         path: PathBuf,
     },
+    /// Write a new config from stdin and reload the daemon (used by tdp-gui through pkexec).
+    ApplyConfig,
 }
 
 fn main() -> ExitCode {
@@ -73,6 +77,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Reload => Request::Reload,
         Command::Detect { config } => return detect(config.as_deref(), cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
+        Command::ApplyConfig => return apply_config(),
     };
     let show_info = matches!(request, Request::Status { .. });
     match ipc::call(&cli.socket, &request)? {
@@ -200,6 +205,41 @@ fn check_config(path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> 
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    })
+}
+
+/// Runs as root through pkexec, so it only ever touches the fixed config
+/// and socket paths, never ones the calling user chose (`--socket` is ignored).
+fn apply_config() -> anyhow::Result<ExitCode> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("error: apply-config must run as root (through pkexec)");
+        return Ok(ExitCode::from(exit::NOT_ROOT));
+    }
+    let class = tdp_core::cpu::detect()?.class;
+    let result = apply::run(
+        std::path::Path::new(tdp_core::DEFAULT_CONFIG_PATH),
+        std::path::Path::new(tdp_core::DEFAULT_SOCKET_PATH),
+        class,
+        std::io::stdin().lock(),
+    );
+    Ok(match result {
+        Ok(apply::Applied::Reloaded) => {
+            println!("config saved and reloaded");
+            ExitCode::SUCCESS
+        }
+        Ok(apply::Applied::DaemonDown(e)) => {
+            eprintln!("warning: config saved, but the daemon was not reloaded: {e}");
+            ExitCode::SUCCESS
+        }
+        Ok(apply::Applied::ReloadRejected(m)) => {
+            eprintln!("error: config saved, but the daemon rejected it: {m}");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(e.exit_code())
+        }
     })
 }
 

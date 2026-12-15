@@ -134,4 +134,13 @@ rm "$FAKE_RYZENADJ_LOG.fail"
 echo "== no SoC flags were ever sent"
 grep -q vrmsoc "$FAKE_RYZENADJ_LOG" && fail "SoC flags sent"
 
+echo "== apply-config refuses to run without root"
+if [[ $EUID -ne 0 ]]; then
+  set +e
+  out=$(ctl apply-config </dev/null 2>&1)
+  code=$?
+  set -e
+  [[ $code -eq 4 && $out == *"must run as root"* ]] || fail "apply-config as non-root: $code $out"
+fi
+
 echo "PASS ($(wc -l <"$FAKE_RYZENADJ_LOG") ryzenadj calls)"
