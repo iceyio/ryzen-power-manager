@@ -26,18 +26,9 @@ Manage power and thermal limits on AMD Ryzen mobile APUs through a background da
 curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
 ```
 
-Run it as your normal user; it asks for `sudo` when needed. It works on systemd-based x86_64 distributions:
+Works on any systemd-based x86_64 distribution and installs `ryzenadj` if it is missing.
 
-- **Arch and derivatives** (Manjaro, EndeavourOS, CachyOS): installs the pacman package, with `ryzenadj` from the AUR (via `paru`/`yay` if present, otherwise `makepkg`).
-- **Debian, Ubuntu, Fedora, openSUSE and derivatives**: installs static binaries under `/usr/local`, building `ryzenadj` from a pinned, checksummed source release if it is missing.
-- **Anything else with systemd**: same as above, as long as `ryzenadj` is already installed.
-
-It then adds you to the `tdp` group, checks that `ryzenadj` can reach the SMU (offering to add `iomem=relaxed` through GRUB or `grubby`), and starts `tdpd`. To read the script before running it:
-
-```sh
-curl -fsSLO https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh
-less install.sh && bash install.sh
-```
+> **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
 <summary>Build from source or uninstall</summary>
