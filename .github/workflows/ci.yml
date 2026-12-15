@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [debian:stable, ubuntu:latest, fedora:latest, opensuse/tumbleweed, archlinux:latest]
+        image: [debian:stable, ubuntu:latest, fedora:latest, opensuse/leap:latest, archlinux:latest]
     container: ${{ matrix.image }}
     steps:
       - name: Install the test's own tools

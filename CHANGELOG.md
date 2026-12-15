@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format follows
   `grub2-mkconfig` where those are the distribution's GRUB tools.
 - CPU detection: Ryzen Z-series handhelds and the suffix-less Ryzen 200 series
   (e.g. Ryzen 7 260) use the U (15 W) envelope instead of needing `force`.
-- CI runs the installer in Debian, Ubuntu, Fedora, openSUSE and Arch
+- CI runs the installer in Debian, Ubuntu, Fedora, openSUSE Leap and Arch
   containers, and shellcheck on every script.
 
 - `tdpd`: optional `low_battery_percent` and `low_battery_profile` in
