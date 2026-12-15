@@ -1,5 +1,6 @@
 //! tdpctl: command-line client for tdpd.
 
+mod admin;
 mod apply;
 mod output;
 
@@ -54,21 +55,36 @@ enum Command {
     },
     /// Write a new config from stdin and reload the daemon (used by tdp-gui through pkexec).
     ApplyConfig,
+    /// Fix a broken config, the service and the tdp group (root; used by tdp-gui through pkexec).
+    Repair,
+    /// Restart tdpd.service (root; used by tdp-gui through pkexec).
+    Restart,
+    /// Remove ryzen-tdp-manager from this system (root; used by tdp-gui through pkexec).
+    Uninstall {
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// The polkit policy lets pkexec run tdpctl as root with any arguments, and
-/// `auth_admin_keep` reuses the password for a while. Only `apply-config`
-/// (fixed paths, checked input) may run that way: `check-config` or
+/// `auth_admin_keep` reuses the password for a while. Only the admin commands
+/// (`apply-config`, `repair`, `restart`, `uninstall`: fixed paths and
+/// commands, checked input) may run that way: `check-config` or
 /// `detect --config` would print root-only files.
 fn pkexec_allows(cmd: &Command, pkexec_uid: Option<&std::ffi::OsStr>) -> bool {
-    pkexec_uid.is_none() || matches!(cmd, Command::ApplyConfig)
+    pkexec_uid.is_none()
+        || matches!(
+            cmd,
+            Command::ApplyConfig | Command::Repair | Command::Restart | Command::Uninstall { .. }
+        )
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // pkexec sets PKEXEC_UID itself; the caller cannot clear it.
     if !pkexec_allows(&cli.command, std::env::var_os("PKEXEC_UID").as_deref()) {
-        eprintln!("error: only apply-config may run through pkexec");
+        eprintln!("error: only apply-config, repair, restart and uninstall may run through pkexec");
         return ExitCode::FAILURE;
     }
     match run(cli) {
@@ -91,6 +107,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Detect { config } => return detect(config.as_deref(), cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
         Command::ApplyConfig => return apply_config(),
+        Command::Repair => return repair(),
+        Command::Restart => return restart(),
+        Command::Uninstall { .. } => bail!("uninstall is not available yet"),
     };
     let show_info = matches!(request, Request::Status { .. });
     match ipc::call(&cli.socket, &request)? {
@@ -222,11 +241,15 @@ fn check_config(path: &std::path::Path, json: bool) -> anyhow::Result<ExitCode> 
     })
 }
 
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
 /// Runs as root through pkexec, so it only ever touches the fixed config
 /// and socket paths, never ones the calling user chose (`--socket` is ignored).
 fn apply_config() -> anyhow::Result<ExitCode> {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    if unsafe { libc::geteuid() } != 0 {
+    if !is_root() {
         eprintln!("error: apply-config must run as root (through pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
     }
@@ -257,6 +280,34 @@ fn apply_config() -> anyhow::Result<ExitCode> {
     })
 }
 
+fn repair() -> anyhow::Result<ExitCode> {
+    if !is_root() {
+        eprintln!("error: repair must run as root (through pkexec)");
+        return Ok(ExitCode::from(exit::NOT_ROOT));
+    }
+    let paths = admin::Paths::system();
+    let class = tdp_core::cpu::detect()?.class;
+    let user = admin::invoking_user(&paths);
+    let fixed = admin::repair(&paths, user.as_deref(), class, &mut admin::SystemRunner)?;
+    if fixed.is_empty() {
+        println!("nothing to repair");
+    }
+    for line in fixed {
+        println!("{line}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn restart() -> anyhow::Result<ExitCode> {
+    if !is_root() {
+        eprintln!("error: restart must run as root (through pkexec)");
+        return Ok(ExitCode::from(exit::NOT_ROOT));
+    }
+    admin::restart(&mut admin::SystemRunner)?;
+    println!("restarted {}", admin::SERVICE);
+    Ok(ExitCode::SUCCESS)
+}
+
 fn print_json<T: Serialize>(v: &T) {
     println!("{}", serde_json::to_string_pretty(v).expect("serializable"));
 }
@@ -284,9 +335,12 @@ mod tests {
     }
 
     #[test]
-    fn pkexec_runs_only_apply_config() {
+    fn pkexec_runs_only_admin_commands() {
         let uid = Some(std::ffi::OsStr::new("1000"));
         assert!(pkexec_allows(&Command::ApplyConfig, uid));
+        assert!(pkexec_allows(&Command::Repair, uid));
+        assert!(pkexec_allows(&Command::Restart, uid));
+        assert!(pkexec_allows(&Command::Uninstall { yes: false }, uid));
         let read_any_file = Command::CheckConfig {
             path: "/etc/shadow".into(),
         };
