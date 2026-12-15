@@ -5,7 +5,7 @@ use crate::state;
 use anyhow::Context;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tdp_core::backend::Backend;
+use tdp_core::backend::{Backend, BackendError};
 use tdp_core::config::Config;
 use tdp_core::cpu::Cpu;
 use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
@@ -26,6 +26,10 @@ const INFO_CACHE: Duration = Duration::from_secs(5);
 /// sooner are applied on a later tick, so a client looping `tdpctl reapply`
 /// cannot hammer the SMU.
 const MIN_REQUEST_APPLY_GAP: Duration = Duration::from_secs(2);
+/// A failed apply is retried once after this long instead of waiting for the
+/// next periodic apply. Later failures wait for the interval, so a broken
+/// setup does not flood the journal.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
 
 pub struct Daemon {
     config_path: PathBuf,
@@ -45,6 +49,11 @@ pub struct Daemon {
     info_cache: Option<(Instant, Result<Info, String>)>,
     /// Reason of a client request whose apply was deferred.
     pending_apply: Option<String>,
+    retry_at: Option<Instant>,
+    /// The last ryzenadj call hung and was killed. Until one succeeds, client
+    /// requests do not run it, so clients queued on the single event-loop
+    /// thread wait for at most one hung call, within their timeout.
+    backend_hung: bool,
 }
 
 impl Daemon {
@@ -77,6 +86,8 @@ impl Daemon {
             resume_followup_at: None,
             info_cache: None,
             pending_apply: None,
+            retry_at: None,
+            backend_hung: false,
         })
     }
 
@@ -114,6 +125,7 @@ impl Daemon {
             .last_apply_at
             .is_none_or(|t| now.duration_since(t) >= interval);
         let followup_due = self.resume_followup_at.is_some_and(|t| now >= t);
+        let retry_due = self.retry_at.is_some_and(|t| now >= t);
         let pending = if self.too_soon(now) {
             None
         } else {
@@ -129,6 +141,8 @@ impl Daemon {
         } else if followup_due {
             self.resume_followup_at = None;
             "resume follow-up"
+        } else if retry_due {
+            "retry"
         } else if let Some(r) = &pending {
             r
         } else if due {
@@ -222,9 +236,10 @@ impl Daemon {
             .is_some_and(|t| now.duration_since(t) < MIN_REQUEST_APPLY_GAP)
     }
 
-    /// Applies now, or defers to a later tick if the last apply was too recent.
+    /// Applies now, or defers to a later tick if the last apply was too recent
+    /// or ryzenadj hung.
     fn request_apply(&mut self, reason: &str, now: Instant) {
-        if self.too_soon(now) {
+        if self.too_soon(now) || self.backend_hung {
             self.pending_apply = Some(reason.to_string());
         } else {
             self.apply(reason, now);
@@ -239,6 +254,9 @@ impl Daemon {
             self.cfg.advanced.allow_soc_limits,
         );
         let result = self.backend.apply(&args);
+        self.backend_hung = matches!(result, Err(BackendError::Timeout(_)));
+        let previous_ok = self.last_apply.as_ref().is_none_or(|a| a.error.is_none());
+        self.retry_at = (result.is_err() && previous_ok).then(|| now + RETRY_AFTER_FAILURE);
         match &result {
             // Periodic applies succeed every minute; keep them out of the journal.
             Ok(()) if reason == "periodic" => log::debug!("applied '{name}' ({reason})"),
@@ -281,10 +299,15 @@ impl Daemon {
     }
 
     fn info(&mut self, now: Instant) -> Result<Info, String> {
+        if self.backend_hung {
+            return Err("ryzenadj timed out on its last run; live values are skipped until an apply succeeds".into());
+        }
         match &self.info_cache {
             Some((at, cached)) if now.duration_since(*at) < INFO_CACHE => cached.clone(),
             _ => {
-                let fresh = self.backend.info().map_err(|e| e.to_string());
+                let fresh = self.backend.info();
+                self.backend_hung = matches!(fresh, Err(BackendError::Timeout(_)));
+                let fresh = fresh.map_err(|e| e.to_string());
                 self.info_cache = Some((now, fresh.clone()));
                 fresh
             }
@@ -322,9 +345,8 @@ fn load_config(path: &std::path::Path, cpu: &Cpu) -> anyhow::Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use tdp_core::backend::BackendError;
     use tdp_core::config::DEFAULT_CONFIG_TOML;
     use tdp_core::cpu::CpuClass;
     use tdp_core::mode::Mode;
@@ -333,13 +355,18 @@ mod tests {
     struct Mock {
         calls: Arc<Mutex<Vec<Vec<String>>>>,
         info_calls: Arc<AtomicUsize>,
-        fail: bool,
+        fail: Arc<AtomicBool>,
+        /// Stands in for a ryzenadj that hung and was killed.
+        hang: Arc<AtomicBool>,
     }
 
     impl Backend for Mock {
         fn apply(&mut self, args: &[String]) -> Result<(), BackendError> {
             self.calls.lock().unwrap().push(args.to_vec());
-            if self.fail {
+            if self.hang.load(Ordering::SeqCst) {
+                return Err(BackendError::Timeout(Duration::from_secs(10)));
+            }
+            if self.fail.load(Ordering::SeqCst) {
                 return Err(BackendError::Failed {
                     status: "exit status: 1".into(),
                     stderr: "boom".into(),
@@ -709,12 +736,73 @@ mod tests {
 
     #[test]
     fn records_apply_failures() {
-        let mut env = Env::new("fail");
-        env.mock.fail = true;
+        let env = Env::new("fail");
+        env.mock.fail.store(true, Ordering::SeqCst);
         let mut d = env.daemon().unwrap();
         d.start(Instant::now(), Some(true), None, S0);
         let s = status(d.handle(Request::Status { info: false }, Instant::now()));
         assert!(s.last_apply.unwrap().error.unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn failed_apply_is_retried_once_soon() {
+        let env = Env::new("retry");
+        env.mock.fail.store(true, Ordering::SeqCst);
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        let tick = |d: &mut Daemon, secs: u64| {
+            d.tick(t0 + Duration::from_secs(secs), Some(true), None, S0);
+            env.mock.take()
+        };
+        d.start(t0, Some(true), None, S0);
+        env.mock.take();
+        assert!(tick(&mut d, 8).is_empty(), "not yet");
+        assert_eq!(tick(&mut d, 10), [BALANCED], "retried 10 s later");
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "retry");
+        assert!(
+            tick(&mut d, 20).is_empty(),
+            "a failed retry waits for the interval"
+        );
+        assert_eq!(tick(&mut d, 70), [BALANCED], "periodic");
+
+        // Once applies work again, a new failure gets a fresh retry.
+        env.mock.fail.store(false, Ordering::SeqCst);
+        assert_eq!(tick(&mut d, 130), [BALANCED]);
+        env.mock.fail.store(true, Ordering::SeqCst);
+        assert_eq!(tick(&mut d, 190), [BALANCED]);
+        assert_eq!(tick(&mut d, 200), [BALANCED], "retry after new failure");
+    }
+
+    #[test]
+    fn requests_do_not_run_ryzenadj_after_it_hung() {
+        let env = Env::new("hang");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        d.start(t0, Some(true), None, S0);
+        env.mock.take();
+
+        env.mock.hang.store(true, Ordering::SeqCst);
+        let set = |profile: &str| Request::Set {
+            profile: profile.into(),
+        };
+        d.handle(set("turbo"), at(2));
+        assert_eq!(env.mock.take(), [TURBO], "first request runs it and hangs");
+
+        // Clients queued behind a hung call must not each wait for another one.
+        let s = status(d.handle(set("silent"), at(14)));
+        assert!(s.apply_pending);
+        let s = status(d.handle(Request::Status { info: true }, at(14)));
+        assert!(s.info_error.unwrap().contains("timed out"));
+        assert!(env.mock.take().is_empty(), "requests deferred to the loop");
+        assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
+
+        // The event loop still tries; a success lets requests run it again.
+        env.mock.hang.store(false, Ordering::SeqCst);
+        d.tick(at(16), Some(true), None, S0);
+        assert_eq!(env.mock.take(), [SILENT]);
+        d.handle(set("turbo"), at(18));
+        assert_eq!(env.mock.take(), [TURBO]);
     }
 
     #[test]

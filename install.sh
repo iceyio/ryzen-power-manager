@@ -98,6 +98,26 @@ ensure_ryzenadj() {
   fi
 }
 
+# Checks file $1 against the line for release asset $2 in the SHA256SUMS
+# file $3.
+check_sha256() {
+  local sum
+  sum=$(awk -v n="$2" '$2 == n || $2 == "*" n { print $1; exit }' "$3")
+  [[ -n $sum ]] || die "SHA256SUMS lists no checksum for $2."
+  echo "$sum  $1" | sha256sum -c --quiet - || die "$2 does not match the release's SHA256SUMS."
+}
+
+# Downloads release asset $1 to $2 and checks it against the release's
+# SHA256SUMS. That catches corrupt or mismatched downloads; it cannot catch a
+# tampered release, since the sums come from the same place.
+download_release() {
+  local name=$1 dest=$2
+  say "Downloading the latest release"
+  curl -fL --proto '=https' -o "$dest" "$RELEASE_URL/$name"
+  curl -fsSL --proto '=https' -o "$dest.SHA256SUMS" "$RELEASE_URL/SHA256SUMS"
+  check_sha256 "$dest" "$name" "$dest.SHA256SUMS"
+}
+
 install_arch_package() {
   local pkg=$1 work=$2
   # pacman would replace a config left by an earlier manual install; keep it.
@@ -235,16 +255,14 @@ main() {
     ensure_ryzenadj_arch "$work"
     if [[ -z $file ]]; then
       file=$work/ryzen-tdp-manager-x86_64.pkg.tar.zst
-      say "Downloading the latest release"
-      curl -fL --proto '=https' -o "$file" "$RELEASE_URL/ryzen-tdp-manager-x86_64.pkg.tar.zst"
+      download_release ryzen-tdp-manager-x86_64.pkg.tar.zst "$file"
     fi
     install_arch_package "$file" "$work"
   else
     ensure_ryzenadj "$work"
     if [[ -z $file ]]; then
       file=$work/ryzen-tdp-manager-x86_64-linux.tar.gz
-      say "Downloading the latest release"
-      curl -fL --proto '=https' -o "$file" "$RELEASE_URL/ryzen-tdp-manager-x86_64-linux.tar.gz"
+      download_release ryzen-tdp-manager-x86_64-linux.tar.gz "$file"
     fi
     install_tarball "$file" "$work"
   fi

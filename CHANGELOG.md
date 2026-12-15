@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Releases include a `SHA256SUMS` file, and `install.sh` checks the package or
+  tarball it downloads against it.
+
+### Fixed
+
+- A failed apply is retried once after 10 s instead of waiting for the next
+  periodic apply.
+- After `ryzenadj` hangs and is killed, client requests no longer run it
+  again until the daemon's own apply succeeds. Their applies are deferred to
+  the event loop and `--info` is skipped, so clients queued behind a hung call
+  no longer time out.
+
 ## [0.1.4] - 2026-12-15
 
 ### Added

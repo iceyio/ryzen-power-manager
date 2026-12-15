@@ -122,9 +122,11 @@ impl Backend for Ryzenadj {
     }
 
     fn info(&mut self) -> Result<Info, BackendError> {
-        let out = self
-            .run(&["--info".to_string()])
-            .map_err(|e| BackendError::InfoUnavailable(format!("{e}; {INFO_HINT}")))?;
+        let out = self.run(&["--info".to_string()]).map_err(|e| match e {
+            // Kept as is so the daemon can tell that ryzenadj hung.
+            BackendError::Timeout(_) => e,
+            e => BackendError::InfoUnavailable(format!("{e}; {INFO_HINT}")),
+        })?;
         let info = parse_info(&out);
         if info.values.is_empty() {
             return Err(BackendError::InfoUnavailable(format!(
@@ -185,6 +187,23 @@ mod tests {
         let err = b.apply(&["5".into()]).unwrap_err();
         assert!(matches!(err, BackendError::Timeout(_)), "{err}");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn hung_info_reports_timeout() {
+        let dir = std::env::temp_dir().join(format!("tdp-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ryzenadj");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 5\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut b = Ryzenadj {
+            path: script,
+            timeout: Duration::from_millis(200),
+        };
+        let err = b.info().unwrap_err();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(err, BackendError::Timeout(_)), "{err}");
     }
 
     #[test]

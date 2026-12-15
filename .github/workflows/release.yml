@@ -69,5 +69,8 @@ jobs:
             on && /^## \[/ { exit }
             on { print }
           ' CHANGELOG.md >notes.md
+          # install.sh checks its downloads against this.
+          sha256sum ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz \
+            install.sh >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md \
-            ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz install.sh
+            ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz install.sh SHA256SUMS
