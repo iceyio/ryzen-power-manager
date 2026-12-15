@@ -56,8 +56,21 @@ enum Command {
     ApplyConfig,
 }
 
+/// The polkit policy lets pkexec run tdpctl as root with any arguments, and
+/// `auth_admin_keep` reuses the password for a while. Only `apply-config`
+/// (fixed paths, checked input) may run that way: `check-config` or
+/// `detect --config` would print root-only files.
+fn pkexec_allows(cmd: &Command, pkexec_uid: Option<&std::ffi::OsStr>) -> bool {
+    pkexec_uid.is_none() || matches!(cmd, Command::ApplyConfig)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // pkexec sets PKEXEC_UID itself; the caller cannot clear it.
+    if !pkexec_allows(&cli.command, std::env::var_os("PKEXEC_UID").as_deref()) {
+        eprintln!("error: only apply-config may run through pkexec");
+        return ExitCode::FAILURE;
+    }
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
@@ -267,6 +280,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn pkexec_runs_only_apply_config() {
+        let uid = Some(std::ffi::OsStr::new("1000"));
+        assert!(pkexec_allows(&Command::ApplyConfig, uid));
+        let read_any_file = Command::CheckConfig {
+            path: "/etc/shadow".into(),
+        };
+        assert!(!pkexec_allows(&read_any_file, uid));
+        assert!(!pkexec_allows(&Command::Detect { config: None }, uid));
+        assert!(!pkexec_allows(&Command::Status, uid));
+        assert!(pkexec_allows(&read_any_file, None));
     }
 
     #[test]
