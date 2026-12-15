@@ -12,6 +12,9 @@ mod monitor;
 #[allow(dead_code)] // used from Task 10 (app.rs) on
 mod save;
 
+#[allow(dead_code)] // used from Task 11 (view.rs) on
+mod widgets;
+
 #[derive(Debug, Clone)]
 enum Message {}
 

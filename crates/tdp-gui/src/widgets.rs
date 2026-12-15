@@ -1,0 +1,448 @@
+//! Canvas widgets: the round gauges, the history graphs and the small
+//! line icons from the mockup.
+
+use iced::alignment::Vertical;
+use iced::mouse::{self, Cursor};
+use iced::widget::canvas::{
+    self, Action, Event, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke, Text,
+    path::Arc,
+};
+use iced::widget::text::Alignment;
+use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Theme, font};
+use std::f32::consts::PI;
+
+pub fn gauge_fraction(value: f32, max: f32) -> f32 {
+    if max <= 0.0 {
+        return 0.0;
+    }
+    (value / max).clamp(0.0, 1.0)
+}
+
+/// `value` rounded up to a multiple of `step`.
+pub fn axis_max(value: u32, step: u32) -> u32 {
+    value.div_ceil(step) * step
+}
+
+pub fn ticks(min: u32, max: u32, step: u32) -> Vec<u32> {
+    (min..=max).step_by(step as usize).collect()
+}
+
+/// x position of a sample `secs_ago` old; the oldest edge is `left`.
+pub fn x_at(secs_ago: f32, window_secs: f32, left: f32, width: f32) -> f32 {
+    left + width * (1.0 - secs_ago / window_secs)
+}
+
+/// The point whose age is closest to `secs_ago`.
+pub fn nearest(points: &[(f32, f32)], secs_ago: f32) -> Option<(f32, f32)> {
+    points
+        .iter()
+        .copied()
+        .min_by(|a, b| (a.0 - secs_ago).abs().total_cmp(&(b.0 - secs_ago).abs()))
+}
+
+fn secondary_text(theme: &Theme) -> Color {
+    theme.palette().text.scale_alpha(0.6)
+}
+
+fn label(content: String, position: Point, size: f32, color: Color) -> Text {
+    Text {
+        content,
+        position,
+        size: size.into(),
+        color,
+        ..Text::default()
+    }
+}
+
+/// A round 270° gauge with the value in the middle.
+pub struct Gauge {
+    pub value: Option<f32>,
+    pub max: f32,
+    pub unit: &'static str,
+    pub decimals: usize,
+}
+
+impl<Message> canvas::Program<Message> for Gauge {
+    type State = ();
+
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        const WIDTH: f32 = 14.0;
+        let mut frame = Frame::new(renderer, bounds.size());
+        let center = frame.center();
+        let radius = (frame.width().min(frame.height()) / 2.0 - WIDTH).max(1.0);
+        let start = 0.75 * PI; // 135°, bottom left
+        let sweep = 1.5 * PI; // 270°
+        let arc = |to: f32| {
+            Path::new(|b| {
+                b.arc(Arc {
+                    center,
+                    radius,
+                    start_angle: Radians(start),
+                    end_angle: Radians(start + to),
+                });
+            })
+        };
+        let stroke = |color| Stroke {
+            width: WIDTH,
+            line_cap: LineCap::Round,
+            ..Stroke::default().with_color(color)
+        };
+        let ext = theme.extended_palette();
+        frame.stroke(&arc(sweep), stroke(ext.background.weak.color));
+        if let Some(v) = self.value {
+            let frac = gauge_fraction(v, self.max);
+            if frac > 0.0 {
+                frame.stroke(&arc(sweep * frac), stroke(theme.palette().primary));
+            }
+        }
+        let value = self
+            .value
+            .map_or_else(|| "–".to_string(), |v| format!("{v:.*}", self.decimals));
+        frame.fill_text(Text {
+            align_x: Alignment::Center,
+            align_y: Vertical::Center,
+            font: Font {
+                weight: font::Weight::Bold,
+                ..Font::default()
+            },
+            ..label(value, center, 36.0, theme.palette().text)
+        });
+        frame.fill_text(Text {
+            align_x: Alignment::Center,
+            align_y: Vertical::Top,
+            ..label(
+                self.unit.into(),
+                Point::new(center.x, center.y + 24.0),
+                13.0,
+                secondary_text(theme),
+            )
+        });
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Five minutes of history with a dashed limit line. Hovering shows the
+/// value under the cursor.
+pub struct Graph {
+    /// `(seconds ago, value)`.
+    pub points: Vec<(f32, f32)>,
+    pub y_min: u32,
+    pub y_max: u32,
+    pub step: u32,
+    pub limit: Option<f32>,
+    pub unit: &'static str,
+}
+
+const WINDOW_SECS: f32 = 300.0;
+
+const LEFT: f32 = 34.0;
+const TOP: f32 = 8.0;
+const BOTTOM: f32 = 22.0;
+const RIGHT: f32 = 8.0;
+
+impl Graph {
+    #[expect(clippy::cast_precision_loss, reason = "axis values are small")]
+    fn draw_axes(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
+        let palette = theme.palette();
+        let grid = theme.extended_palette().background.weak.color;
+        let muted = secondary_text(theme);
+        for t in ticks(self.y_min, self.y_max, self.step) {
+            let y = self.y_at(t as f32, TOP, height);
+            frame.stroke(
+                &Path::line(Point::new(LEFT, y), Point::new(LEFT + width, y)),
+                Stroke::default().with_color(grid).with_width(1.0),
+            );
+            frame.fill_text(Text {
+                align_x: Alignment::Right,
+                align_y: Vertical::Center,
+                ..label(t.to_string(), Point::new(LEFT - 6.0, y), 11.0, muted)
+            });
+        }
+        let x_label_y = TOP + height + 6.0;
+        frame.fill_text(label(
+            "5 min ago".into(),
+            Point::new(LEFT, x_label_y),
+            11.0,
+            muted,
+        ));
+        frame.fill_text(Text {
+            align_x: Alignment::Right,
+            ..label(
+                "now".into(),
+                Point::new(LEFT + width, x_label_y),
+                11.0,
+                muted,
+            )
+        });
+
+        if let Some(limit) = self.limit {
+            let y = self.y_at(limit, TOP, height);
+            frame.stroke(
+                &Path::line(Point::new(LEFT, y), Point::new(LEFT + width, y)),
+                Stroke {
+                    line_dash: LineDash {
+                        segments: &[5.0, 4.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default().with_color(palette.danger).with_width(1.5)
+                },
+            );
+            frame.fill_text(Text {
+                align_x: Alignment::Right,
+                align_y: Vertical::Bottom,
+                ..label(
+                    "Limit".into(),
+                    Point::new(LEFT + width, y - 2.0),
+                    11.0,
+                    palette.danger,
+                )
+            });
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "axis values are small")]
+    fn y_at(&self, v: f32, top: f32, height: f32) -> f32 {
+        let (lo, hi) = (self.y_min as f32, self.y_max as f32);
+        top + height * (1.0 - ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0))
+    }
+}
+
+/// "12 s ago" or "2 min 5 s ago".
+pub fn ago(secs: f32) -> String {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "ages are 0..300 s"
+    )]
+    let n = secs.round().max(0.0) as u32;
+    if n < 60 {
+        format!("{n} s ago")
+    } else {
+        format!("{} min {} s ago", n / 60, n % 60)
+    }
+}
+
+impl<Message> canvas::Program<Message> for Graph {
+    /// The cursor's x inside the graph, while hovering.
+    type State = Option<f32>;
+
+    fn update(
+        &self,
+        state: &mut Option<f32>,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        let Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) = event
+        else {
+            return None;
+        };
+        let x = cursor.position_in(bounds).map(|p| p.x);
+        (x != *state).then(|| {
+            *state = x;
+            Action::request_redraw()
+        })
+    }
+
+    fn draw(
+        &self,
+        state: &Option<f32>,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let width = (frame.width() - LEFT - RIGHT).max(1.0);
+        let height = (frame.height() - TOP - BOTTOM).max(1.0);
+        let palette = theme.palette();
+        let muted = secondary_text(theme);
+
+        self.draw_axes(&mut frame, width, height, theme);
+
+        let at = |(ago, v): (f32, f32)| {
+            Point::new(
+                x_at(ago, WINDOW_SECS, LEFT, width),
+                self.y_at(v, TOP, height),
+            )
+        };
+        if self.points.len() > 1 {
+            let line = Path::new(|b| {
+                let mut pts = self.points.iter().copied().map(at);
+                if let Some(first) = pts.next() {
+                    b.move_to(first);
+                    pts.for_each(|p| b.line_to(p));
+                }
+            });
+            frame.stroke(
+                &line,
+                Stroke {
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                        .with_color(palette.primary)
+                        .with_width(2.0)
+                },
+            );
+        }
+
+        let hovered = state
+            .filter(|x| (LEFT..=LEFT + width).contains(x))
+            .and_then(|x| nearest(&self.points, (1.0 - (x - LEFT) / width) * WINDOW_SECS));
+        if let Some(p) = hovered {
+            let pos = at(p);
+            frame.stroke(
+                &Path::line(Point::new(pos.x, TOP), Point::new(pos.x, TOP + height)),
+                Stroke::default().with_color(muted).with_width(1.0),
+            );
+            frame.fill(&Path::circle(pos, 4.0), palette.primary);
+            let text = format!("{:.1} {} · {}", p.1, self.unit, ago(p.0));
+            let right_half = pos.x > LEFT + width / 2.0;
+            frame.fill_text(Text {
+                align_x: if right_half {
+                    Alignment::Right
+                } else {
+                    Alignment::Left
+                },
+                ..label(
+                    text,
+                    Point::new(pos.x + if right_half { -8.0 } else { 8.0 }, TOP + 2.0),
+                    12.0,
+                    palette.text,
+                )
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Option<f32>,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> mouse::Interaction {
+        if cursor.is_over(bounds) {
+            mouse::Interaction::Crosshair
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Pen,
+    Trash,
+    Plus,
+}
+
+impl Icon {
+    /// The mockup's SVG paths as polylines in a 24×24 box.
+    fn lines(self) -> &'static [&'static [(f32, f32)]] {
+        match self {
+            Icon::Plus => &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]],
+            Icon::Pen => &[
+                &[
+                    (4.0, 20.0),
+                    (8.0, 20.0),
+                    (19.0, 9.0),
+                    (15.0, 5.0),
+                    (4.0, 16.0),
+                    (4.0, 20.0),
+                ],
+                &[(13.5, 6.5), (17.5, 10.5)],
+            ],
+            Icon::Trash => &[
+                &[(4.0, 7.0), (20.0, 7.0)],
+                &[(9.0, 7.0), (9.0, 4.0), (15.0, 4.0), (15.0, 7.0)],
+                &[(6.0, 7.0), (7.0, 20.0), (17.0, 20.0), (18.0, 7.0)],
+                &[(10.0, 11.0), (10.0, 17.0)],
+                &[(14.0, 11.0), (14.0, 17.0)],
+            ],
+        }
+    }
+}
+
+struct IconProgram(Icon);
+
+impl<Message> canvas::Program<Message> for IconProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let s = frame.width().min(frame.height()) / 24.0;
+        let path = Path::new(|b| {
+            for line in self.0.lines() {
+                for (i, &(x, y)) in line.iter().enumerate() {
+                    let p = Point::new(x * s, y * s);
+                    if i == 0 { b.move_to(p) } else { b.line_to(p) }
+                }
+            }
+        });
+        frame.stroke(
+            &path,
+            Stroke {
+                width: 2.0 * s,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default().with_color(theme.palette().text)
+            },
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn icon<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
+    canvas::Canvas::new(IconProgram(i))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers() {
+        assert_eq!(gauge_fraction(5.1, 25.0), 5.1 / 25.0);
+        assert_eq!(
+            (
+                gauge_fraction(-1.0, 25.0),
+                gauge_fraction(40.0, 25.0),
+                gauge_fraction(1.0, 0.0)
+            ),
+            (0.0, 1.0, 0.0)
+        );
+        assert_eq!(
+            (axis_max(30, 5), axis_max(54, 5), axis_max(75, 5)),
+            (30, 55, 75)
+        );
+        assert_eq!(ticks(20, 100, 20), vec![20, 40, 60, 80, 100]);
+        assert_eq!(
+            (
+                x_at(300.0, 300.0, 30.0, 400.0),
+                x_at(0.0, 300.0, 30.0, 400.0)
+            ),
+            (30.0, 430.0)
+        );
+        assert_eq!(
+            nearest(&[(10.0, 1.0), (5.0, 2.0), (0.0, 3.0)], 6.0),
+            Some((5.0, 2.0))
+        );
+        assert_eq!(nearest(&[], 1.0), None);
+    }
+}
