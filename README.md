@@ -26,8 +26,6 @@ Manage power and thermal limits on AMD Ryzen mobile APUs through a background da
 curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
 ```
 
-Works on any systemd-based x86_64 distribution and installs `ryzenadj` if it is missing.
-
 > **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
@@ -105,18 +103,18 @@ temp_c = 90                  # temperature target (Tctl)
 # soc_max_current_a = 15     # optional SoC EDC, needs allow_soc_limits
 ```
 
-| Key                                  | Meaning                                                                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `reapply_interval_secs`              | Periodic reapply interval (minimum 30 s).                                                                                      |
-| `ac_profile`, `battery_profile`      | Profiles used in `auto` mode; both must exist.                                                                                 |
+| Key                                          | Meaning                                                                                                                                                                       |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reapply_interval_secs`                      | Periodic reapply interval (minimum 30 s).                                                                                                                                     |
+| `ac_profile`, `battery_profile`              | Profiles used in `auto` mode; both must exist.                                                                                                                                |
 | `low_battery_percent`, `low_battery_profile` | Optional, set both or neither. In `auto` mode on battery, at or below this charge (1–95 %) the low-battery profile is used until the charge is 5 points higher or AC returns. |
-| `default_mode`                       | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                       |
-| `allow_soc_limits`                   | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail.                                     |
-| `force`                              | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden.                                              |
-| `[envelope]`                         | Overrides any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`. |
-| `stapm_w`, `slow_w`, `fast_w`        | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope.                                          |
-| `temp_c`                             | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                     |
-| `vrm_current_a`, `vrm_max_current_a` | Optional VDD current limits in amps; only sent when set.                                                                       |
+| `default_mode`                               | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                                                                      |
+| `allow_soc_limits`                           | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail.                                                                                    |
+| `force`                                      | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden.                                                                                             |
+| `[envelope]`                                 | Overrides any of `stapm_min_w`, `stapm_max_w`, `fast_max_w`, `temp_min_c`, `temp_max_c`, `current_max_a`, `soc_current_max_a`.                                                |
+| `stapm_w`, `slow_w`, `fast_w`                | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope.                                                                                         |
+| `temp_c`                                     | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                                                                    |
+| `vrm_current_a`, `vrm_max_current_a`         | Optional VDD current limits in amps; only sent when set.                                                                                                                      |
 
 **Default profiles** (U class, e.g. Ryzen 5 3500U):
 
@@ -130,11 +128,11 @@ temp_c = 90                  # temperature target (Tctl)
 
 **CPU classes and default envelopes** (detected from `/proc/cpuinfo`; desktop/unknown CPUs require `force = true`):
 
-| Class | Matches                      | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
-| ----- | ---------------------------- | ------ | ------------ | -------- | --------------------- |
+| Class | Matches                                                                       | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
+| ----- | ----------------------------------------------------------------------------- | ------ | ------------ | -------- | --------------------- |
 | U     | `…U`, `…C`, other `Ryzen AI`, `Ryzen Z…` handhelds, Ryzen 200 (`Ryzen 7 260`) | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
-| H     | `…H`, `…HS`, `Ryzen AI Max`  | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
-| HX    | `…HX`, `Ryzen AI 9 HX …`     | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
+| H     | `…H`, `…HS`, `Ryzen AI Max`                                                   | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
+| HX    | `…HX`, `Ryzen AI 9 HX …`                                                      | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
 
 Ryzen 200 names carry no suffix, so all of them get the U envelope, even 35–54 W parts such as the Ryzen 7 260. Raise `stapm_max_w` and `fast_max_w` in `[envelope]` if your laptop is built for more.
 
@@ -161,5 +159,3 @@ flowchart LR
 | `crates/tdpd`     | Root daemon: Unix socket server, event loop, and state persistence.                                                                          |
 | `crates/tdpctl`   | Command-line client.                                                                                                                         |
 | `crates/tdp-tray` | StatusNotifierItem system tray (`ksni`).                                                                                                     |
-
-`tdpd` reapplies the active profile on AC changes, on resume (`CLOCK_BOOTTIME − CLOCK_MONOTONIC` jump) and again 10 s later, and every `reapply_interval_secs`. External power is detected from `/sys/class/power_supply` entries of type `Mains`, `USB`, or `USB_*` (ignoring `scope=Device` peripherals), falling back to system battery status if no charger entry exists. Each `ryzenadj` call times out after 10 s, client apply requests are rate-limited to once every 2 s, and live `ryzenadj --info` reads are opt-in (`{"cmd":"status","info":true}`) and cached for 5 s.
