@@ -237,6 +237,33 @@ smu_access_help() {
   need_reboot=1
 }
 
+POLICY=io.github.isaiah76.ryzen-tdp-manager.policy
+
+# Installs the polkit policy with its exec.path pointing at tdpctl.
+install_policy() {
+  local src=$1 dest=$2 tdpctl=$3 tmp
+  tmp=$(mktemp)
+  sed "s|>/usr/bin/tdpctl<|>$tdpctl<|" "$src" >"$tmp"
+  sudo install -Dm644 "$tmp" "$dest"
+  rm -f "$tmp"
+}
+
+# Installs the settings window (tdp-gui) from its release tarball.
+install_gui() {
+  local work=$1
+  local dir=$work/ryzen-tdp-manager-gui-x86_64-linux
+  download_release ryzen-tdp-manager-gui-x86_64-linux.tar.gz "$work/gui.tar.gz"
+  tar -C "$work" -xzf "$work/gui.tar.gz"
+  [[ -x $dir/bin/tdp-gui ]] || die "The GUI tarball does not contain tdp-gui."
+  sudo install -Dm755 "$dir/bin/tdp-gui" -t "$PREFIX/bin/"
+  sudo install -Dm644 "$dir/tdp-gui.desktop" /usr/local/share/applications/tdp-gui.desktop
+  install_policy "$dir/$POLICY" "/usr/share/polkit-1/actions/$POLICY" "$PREFIX/bin/tdpctl"
+  say "Installed $PREFIX/bin/tdp-gui"
+  if ! pgrep -f 'polkit.*agent|polkit-gnome|polkit-kde|hyprpolkitagent|lxpolkit|polkit-mate' >/dev/null; then
+    warn "No polkit agent seems to be running; tdp-gui needs one to save settings."
+  fi
+}
+
 main() {
   [[ $EUID -ne 0 ]] || die "Run this as your normal user, not root; it uses sudo when needed."
   [[ $(uname -m) == x86_64 ]] || die "Only x86_64 is supported."
@@ -260,11 +287,15 @@ main() {
     install_arch_package "$file" "$work"
   else
     ensure_ryzenadj "$work"
+    local gui=
     if [[ -z $file ]]; then
       file=$work/ryzen-tdp-manager-x86_64-linux.tar.gz
       download_release ryzen-tdp-manager-x86_64-linux.tar.gz "$file"
+      # A local tarball means an offline install: skip the GUI download.
+      [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || gui=1
     fi
     install_tarball "$file" "$work"
+    [[ -z $gui ]] || install_gui "$work"
   fi
 
   local need_relogin=

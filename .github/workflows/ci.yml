@@ -19,6 +19,7 @@ jobs:
       - run: cargo build --locked && tests/smoke.sh
       - run: tests/install-grub.sh
       - run: tests/install-checksum.sh
+      - run: tests/install-gui.sh
       - run: shellcheck -x install.sh tests/*.sh packaging/*.sh tests/fake-ryzenadj
 
   tarball:

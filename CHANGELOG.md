@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `tdp-gui`, a settings window: live temperature and power usage with
+  5-minute graphs, profile editing (create, rename and delete custom
+  profiles; reset built-in ones), and the daemon settings. Saving goes
+  through polkit and `tdpctl apply-config`.
+- `tdpctl apply-config`, which checks a config sent on stdin and writes it
+  only if the file is unchanged and `[advanced]` and `[envelope]` are kept.
+- The tray has a **Settings** item that opens `tdp-gui` when it is installed.
 - Releases include a `SHA256SUMS` file, and `install.sh` checks the package or
   tarball it downloads against it.
 

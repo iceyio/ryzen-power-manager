@@ -47,8 +47,21 @@ jobs:
           name: tarball
           path: ryzen-tdp-manager-x86_64-linux.tar.gz
 
+  gui-tarball:
+    # Oldest supported glibc: tdp-gui links it dynamically.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the settings window tarball
+        run: packaging/make-gui-tarball.sh .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gui-tarball
+          path: ryzen-tdp-manager-gui-x86_64-linux.tar.gz
+
   release:
-    needs: [package, tarball]
+    needs: [package, tarball, gui-tarball]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,6 +71,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: tarball
+      - uses: actions/download-artifact@v8
+        with:
+          name: gui-tarball
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,6 +87,7 @@ jobs:
           ' CHANGELOG.md >notes.md
           # install.sh checks its downloads against this.
           sha256sum ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz \
-            install.sh >SHA256SUMS
+            ryzen-tdp-manager-gui-x86_64-linux.tar.gz install.sh >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md \
-            ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz install.sh SHA256SUMS
+            ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz \
+            ryzen-tdp-manager-gui-x86_64-linux.tar.gz install.sh SHA256SUMS

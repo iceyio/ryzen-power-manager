@@ -33,7 +33,7 @@ curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/downloa
 
 **Arch PKGBUILD:** `cd packaging && makepkg -si`
 
-**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`.
+**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`. A local tarball skips the settings window; build it with `packaging/make-gui-tarball.sh` (`tdp-gui` needs Rust 1.88 or newer, the rest builds with 1.85).
 
 **Uninstall (Arch):**
 
@@ -46,9 +46,11 @@ sudo pacman -R ryzen-tdp-manager
 
 ```sh
 sudo systemctl disable --now tdpd.service
-sudo rm /usr/local/bin/{tdpd,tdpctl,tdp-tray} /etc/systemd/system/tdpd.service \
+sudo rm -f /usr/local/bin/{tdpd,tdpctl,tdp-tray,tdp-gui} /etc/systemd/system/tdpd.service \
   /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
-  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png
+  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png \
+  /usr/local/share/applications/tdp-gui.desktop \
+  /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy
 sudo systemctl daemon-reload
 # Optional: config, saved state, the ryzenadj the installer built, the tdp group.
 sudo rm -rf /etc/ryzen-tdp-manager /var/lib/ryzen-tdp-manager /usr/local/bin/ryzenadj
@@ -71,6 +73,12 @@ tdpctl check-config [PATH] # validate a config (no daemon needed)
 ```
 
 `tdp-tray` starts automatically on desktops that support XDG autostart and provides a StatusNotifierItem menu for switching profiles or toggling auto mode. Compositors and window managers that ignore XDG autostart (such as Hyprland, Sway, i3, or MangoWC) should launch `tdp-tray` from their startup config (e.g. `exec-once = tdp-tray`).
+
+## Settings window
+
+`tdp-gui` shows temperature and power usage, edits profiles, and changes the settings below. Open it from the tray's **Settings** item or from the app menu (**Ryzen TDP Manager**).
+
+Saving asks for the admin password once per session through polkit, then writes `/etc/ryzen-tdp-manager/config.toml` with `tdpctl apply-config` and reloads the daemon. It rewrites the whole file, so comments added by hand are not kept. Desktops such as KDE and GNOME run a polkit agent already; on Hyprland, Sway or i3, start one such as `hyprpolkitagent` or `polkit-gnome`.
 
 ## Configuration
 

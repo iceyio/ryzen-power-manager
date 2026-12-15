@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ryzen TDP Manager
+Comment=Power profiles and temperature for AMD Ryzen laptops
+Exec=tdp-gui
+Icon=ryzen-tdp-manager
+Terminal=false
+Categories=Settings;HardwareSettings;
