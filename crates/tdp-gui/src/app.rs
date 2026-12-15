@@ -7,7 +7,7 @@ use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
 use iced::futures::channel::oneshot;
 use iced::theme::Palette;
-use iced::{Color, Subscription, Task, Theme, system, time, window};
+use iced::{Color, Subscription, Task, Theme, keyboard, system, time, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tdp_core::config::{Config, Profile, is_generated};
@@ -283,6 +283,15 @@ impl App {
             system::theme_changes().map(Message::SystemTheme),
             window::close_requests().map(Message::CloseRequested),
         ];
+        if self.renaming.is_some() {
+            subs.push(keyboard::listen().filter_map(|e| match e {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                } => Some(Message::RenameCancel),
+                _ => None,
+            }));
+        }
         // ryzenadj --info runs as root in the daemon; only ask while visible.
         if self.tab == Tab::Status {
             subs.push(time::every(Duration::from_secs(5)).map(|_| Message::InfoTick));

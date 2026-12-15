@@ -1,15 +1,11 @@
 //! tdp-gui: settings and monitoring window for ryzen-tdp-manager.
 
-#[allow(dead_code)] // used from Task 11 (view.rs) on
 mod app;
-#[allow(dead_code)] // used from Task 11 (view.rs) on
 mod edit;
-#[allow(dead_code)] // used from Task 11 (view.rs) on
 mod monitor;
 mod prefs;
 mod save;
 mod view;
-#[allow(dead_code)] // used from Task 11 (view.rs) on
 mod widgets;
 
 use app::App;

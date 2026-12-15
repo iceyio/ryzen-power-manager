@@ -40,7 +40,7 @@ pub fn nearest(points: &[(f32, f32)], secs_ago: f32) -> Option<(f32, f32)> {
         .min_by(|a, b| (a.0 - secs_ago).abs().total_cmp(&(b.0 - secs_ago).abs()))
 }
 
-fn secondary_text(theme: &Theme) -> Color {
+pub fn secondary_text(theme: &Theme) -> Color {
     theme.palette().text.scale_alpha(0.6)
 }
 
