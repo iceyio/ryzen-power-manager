@@ -216,14 +216,18 @@ fn check_envelope(e: &mut Errors, env: &Envelope) {
     }
 }
 
-fn check_profile(e: &mut Errors, name: &str, p: &Profile, env: &Envelope, allow_soc: bool) {
-    let s = format!("profile '{name}'");
-    let name_ok = !name.is_empty()
+/// Profile names: 1–32 characters from a-z, 0-9, '-' and '_'.
+pub fn is_valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= MAX_PROFILE_NAME_LEN
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-    if !name_ok {
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn check_profile(e: &mut Errors, name: &str, p: &Profile, env: &Envelope, allow_soc: bool) {
+    let s = format!("profile '{name}'");
+    if !is_valid_profile_name(name) {
         e.push(
             &s,
             "name",
@@ -310,6 +314,15 @@ fn check_current_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_name_rule() {
+        assert!(is_valid_profile_name("custom-1"));
+        let long = "x".repeat(33);
+        for bad in ["", "My", "a b", long.as_str(), "é"] {
+            assert!(!is_valid_profile_name(bad), "{bad}");
+        }
+    }
 
     fn u_env() -> Envelope {
         Envelope::for_class(CpuClass::U).unwrap()
