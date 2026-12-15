@@ -66,6 +66,10 @@ pub struct App {
     /// The graphs come from the daemon, which keeps recording while the
     /// window is closed. False when it is down or too old to keep history.
     pub daemon_history: bool,
+    /// "Running", "Stopped" or "Failed"; "–" until known.
+    pub service_state: String,
+    /// The action whose command is running; the tiles wait for it.
+    pub busy: Option<Action>,
     /// Like `daemon_history`, for clock and usage (older daemons lack them).
     daemon_cpu_history: bool,
     prev_times: Option<monitor::CpuTimes>,
@@ -88,6 +92,17 @@ pub struct Series4 {
 }
 
 pub type Readings = Series4;
+
+/// The Settings tiles that run something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(dead_code, reason = "the confirm dialogs send Uninstall and Reset")]
+pub enum Action {
+    Repair,
+    Restart,
+    Uninstall,
+    Redetect,
+    Reset,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -122,6 +137,10 @@ pub enum Message {
     Reload,
     CloseRequested(window::Id),
     ConfirmClose(bool),
+    Action(Action),
+    ShowLogs,
+    ConfirmUninstall,
+    ConfirmReset,
 }
 
 /// The daemon request a mode control sends.
@@ -253,6 +272,8 @@ impl App {
             saving: false,
             confirm_close: false,
             daemon_history: false,
+            service_state: "–".into(),
+            busy: None,
             daemon_cpu_history: false,
             prev_times: None,
             prefs_path,
@@ -335,7 +356,7 @@ impl App {
                 primary: hex(primary),
                 success: Color::from_rgb8(0x0a, 0xac, 0x23),
                 warning: Color::from_rgb8(0xfb, 0xb3, 0x15),
-                danger: Color::from_rgb8(0xdc, 0x3c, 0x3d),
+                danger: Color::from_rgb8(0xe5, 0x48, 0x4d),
             },
         )
     }
@@ -604,6 +625,8 @@ impl App {
                 self.close_id = Some(id);
                 self.confirm_close = true;
             }
+            Message::Action(a) => log::debug!("{a:?} is not wired up yet"),
+            Message::ShowLogs | Message::ConfirmUninstall | Message::ConfirmReset => {}
             Message::ConfirmClose(close) => {
                 self.confirm_close = false;
                 if close && let Some(id) = self.close_id.take() {

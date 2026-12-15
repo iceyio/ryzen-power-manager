@@ -1,9 +1,11 @@
 //! The window's three tabs, laid out after mockup v9.
 
-use crate::app::{App, Loaded, Message, Tab};
+use crate::app::{Action, App, Loaded, Message, Tab};
 use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
-use crate::widgets::{Gauge, Graph, Icon, axis_max, icon, icon_muted, secondary_text, surfaces};
+use crate::widgets::{
+    Gauge, Graph, Icon, axis_max, icon, icon_colored, icon_muted, secondary_text, surfaces,
+};
 use iced::widget::{
     Column, Row, button, canvas, column, container, pick_list, radio, responsive, row, rule,
     scrollable, slider, space, text, text_input, tooltip,
@@ -653,7 +655,8 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
 }
 
 fn settings<'a>(app: &'a App, _loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
-    responsive(move |size| settings_rows(app, cfg, size.width < SETTINGS_NARROW)).into()
+    responsive(move |size| scrollable(settings_rows(app, cfg, size.width < SETTINGS_NARROW)).into())
+        .into()
 }
 
 fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a, Message> {
@@ -722,27 +725,193 @@ fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a,
         )
     ]
     .spacing(16);
-    let rows = [
-        field("Theme", theme.into()),
-        field("Profile on AC", ac),
-        field("Profile on battery", battery),
-        field("Profile on low battery", low),
-        field("Low battery at", low_at),
-        field("Reapply limits every", reapply),
-        field("Default mode", default_mode.into()),
-    ];
-    let mut col = Column::new();
+    column![
+        section(
+            title("General"),
+            vec![
+                field("Theme", theme.into()),
+                field("Mode at startup", default_mode.into()),
+            ]
+        ),
+        section(
+            title("Power source"),
+            vec![
+                field("Plugged in", ac),
+                field("On battery", battery),
+                field("Low battery", low),
+                field("Low battery level", low_at),
+                field("Reapply every", reapply),
+            ]
+        ),
+        action_cards(app, narrow),
+    ]
+    .spacing(12)
+    .into()
+}
+
+/// A settings card: a heading, then rows with rules between them.
+fn section<'a>(
+    head: impl Into<Element<'a, Message>>,
+    rows: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut col = Column::new().push(head);
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             col = col.push(rule::horizontal(1));
         }
         col = col.push(r);
     }
-    scrollable(card(col).width(Length::Fill)).into()
+    card(col).width(Length::Fill).into()
+}
+
+/// Tiles in one row; four become 2×2 when `narrow`.
+fn tiles(items: Vec<Element<'_, Message>>, narrow: bool) -> Element<'_, Message> {
+    if narrow && items.len() == 4 {
+        let mut it = items.into_iter();
+        let mut next = || it.next().expect("four tiles");
+        column![
+            row![next(), next()].spacing(10),
+            row![next(), next()].spacing(10)
+        ]
+        .spacing(10)
+        .padding([8, 0])
+        .into()
+    } else {
+        Row::with_children(items).spacing(10).padding([8, 0]).into()
+    }
+}
+
+/// The Service and Hardware & reset cards.
+fn action_cards(app: &App, narrow: bool) -> Element<'_, Message> {
+    let on = |m: Message| app.busy.is_none().then_some(m);
+    let service_head = row![
+        title("Service"),
+        space::horizontal(),
+        text(app.service_state.as_str()).style(muted)
+    ]
+    .padding(iced::Padding::ZERO.bottom(4))
+    .align_y(Alignment::Center);
+    column![
+        section(
+            service_head,
+            vec![tiles(
+                vec![
+                    tile(
+                        Icon::Wrench,
+                        "Repair",
+                        false,
+                        on(Message::Action(Action::Repair))
+                    ),
+                    tile(
+                        Icon::Restart,
+                        "Restart",
+                        false,
+                        on(Message::Action(Action::Restart))
+                    ),
+                    tile(Icon::Log, "View logs", false, on(Message::ShowLogs)),
+                    tile(
+                        Icon::Trash,
+                        "Uninstall",
+                        true,
+                        on(Message::ConfirmUninstall)
+                    ),
+                ],
+                narrow
+            )]
+        ),
+        section(
+            title("Hardware & reset"),
+            vec![tiles(
+                vec![
+                    tile(
+                        Icon::Chip,
+                        "Re-detect hardware",
+                        false,
+                        on(Message::Action(Action::Redetect))
+                    ),
+                    tile(
+                        Icon::ResetArrow,
+                        "Reset all settings",
+                        true,
+                        on(Message::ConfirmReset)
+                    ),
+                ],
+                narrow
+            )]
+        ),
+    ]
+    .spacing(12)
+    .into()
+}
+
+/// A large icon over a label. Red when it destroys something; dimmed and
+/// inert without a message.
+fn tile(i: Icon, label: &str, danger: bool, msg: Option<Message>) -> Element<'_, Message> {
+    let accent: fn(&Theme) -> Color = if danger {
+        |t| t.palette().danger
+    } else {
+        |t| t.palette().primary
+    };
+    let mut label = text(label).width(Length::Fill).align_x(Alignment::Center);
+    if danger {
+        label = label.style(|t: &Theme| text::Style {
+            color: Some(t.palette().danger),
+        });
+    }
+    button(
+        column![icon_colored(i, 24.0, accent), label]
+            .spacing(8)
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([16, 8])
+    .style(move |t: &Theme, status| {
+        let s = surfaces(t);
+        let border = match status {
+            button::Status::Hovered | button::Status::Pressed => accent(t),
+            _ => s.border,
+        };
+        let mut style = button::Style {
+            background: Some(s.well.into()),
+            text_color: t.palette().text,
+            border: Border {
+                radius: 8.0.into(),
+                ..outline(border)
+            },
+            ..button::Style::default()
+        };
+        if status == button::Status::Disabled {
+            style.text_color = secondary_text(t);
+            style.background = Some(s.panel.into());
+        }
+        style
+    })
+    .on_press_maybe(msg)
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_labels_are_plain() {
+        let full = include_str!("view.rs");
+        let src = &full[..full.find("#[cfg(test)]").unwrap()];
+        for label in [
+            "\"Plugged in\"",
+            "\"On battery\"",
+            "\"Low battery\"",
+            "\"Low battery level\"",
+            "\"Reapply every\"",
+            "\"Mode at startup\"",
+        ] {
+            assert!(src.contains(label), "missing {label}");
+        }
+        for old in ["Profile on AC", "Default mode", "Reapply limits every"] {
+            assert!(!src.contains(old), "still has {old:?}");
+        }
+    }
+
     #[test]
     fn ui_copy_has_no_technical_terms_or_symbols() {
         let full = include_str!("view.rs");

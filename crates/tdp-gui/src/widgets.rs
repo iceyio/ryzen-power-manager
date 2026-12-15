@@ -331,7 +331,67 @@ pub enum Icon {
     Plus,
     /// The filled down arrow of a dropdown.
     Caret,
+    Wrench,
+    Restart,
+    Log,
+    Chip,
+    ResetArrow,
 }
+
+/// The wrench's open jaw: a 270° arc.
+const WRENCH_HEAD: &[(f32, f32)] = &[
+    (20.0, 8.5),
+    (19.7, 10.2),
+    (18.7, 11.7),
+    (17.2, 12.7),
+    (15.5, 13.0),
+    (13.8, 12.7),
+    (12.3, 11.7),
+    (11.3, 10.2),
+    (11.0, 8.5),
+    (11.3, 6.8),
+    (12.3, 5.3),
+    (13.8, 4.3),
+    (15.5, 4.0),
+];
+
+/// A clockwise circular arrow's body.
+const RESTART_ARC: &[(f32, f32)] = &[
+    (20.0, 12.0),
+    (19.4, 15.1),
+    (17.7, 17.7),
+    (15.1, 19.4),
+    (12.0, 20.0),
+    (8.9, 19.4),
+    (6.3, 17.7),
+    (4.6, 15.1),
+    (4.0, 12.0),
+    (4.6, 8.9),
+    (6.3, 6.3),
+    (8.9, 4.6),
+    (12.0, 4.0),
+    (15.1, 4.6),
+    (17.7, 6.3),
+];
+
+/// An anticlockwise circular arrow's body.
+const RESET_ARC: &[(f32, f32)] = &[
+    (4.0, 12.0),
+    (4.6, 15.1),
+    (6.3, 17.7),
+    (8.9, 19.4),
+    (12.0, 20.0),
+    (15.1, 19.4),
+    (17.7, 17.7),
+    (19.4, 15.1),
+    (20.0, 12.0),
+    (19.4, 8.9),
+    (17.7, 6.3),
+    (15.1, 4.6),
+    (12.0, 4.0),
+    (8.9, 4.6),
+    (6.3, 6.3),
+];
 
 impl Icon {
     /// The mockup's SVG paths as polylines in a 24×24 box.
@@ -357,12 +417,53 @@ impl Icon {
                 &[(10.0, 11.0), (10.0, 17.0)],
                 &[(14.0, 11.0), (14.0, 17.0)],
             ],
+            Icon::Wrench => &[WRENCH_HEAD, &[(5.0, 19.0), (12.3, 11.7)]],
+            Icon::Restart => &[RESTART_ARC, &[(20.0, 4.0), (20.0, 9.0), (15.0, 9.0)]],
+            Icon::ResetArrow => &[RESET_ARC, &[(4.0, 4.0), (4.0, 9.0), (9.0, 9.0)]],
+            Icon::Log => &[
+                &[
+                    (6.0, 3.0),
+                    (15.0, 3.0),
+                    (19.0, 7.0),
+                    (19.0, 21.0),
+                    (6.0, 21.0),
+                    (6.0, 3.0),
+                ],
+                &[(15.0, 3.0), (15.0, 7.0), (19.0, 7.0)],
+                &[(9.0, 11.0), (16.0, 11.0)],
+                &[(9.0, 15.0), (16.0, 15.0)],
+                &[(9.0, 19.0), (13.0, 19.0)],
+            ],
+            Icon::Chip => &[
+                &[
+                    (7.0, 7.0),
+                    (17.0, 7.0),
+                    (17.0, 17.0),
+                    (7.0, 17.0),
+                    (7.0, 7.0),
+                ],
+                &[
+                    (10.0, 10.0),
+                    (14.0, 10.0),
+                    (14.0, 14.0),
+                    (10.0, 14.0),
+                    (10.0, 10.0),
+                ],
+                &[(9.0, 3.0), (9.0, 7.0)],
+                &[(15.0, 3.0), (15.0, 7.0)],
+                &[(9.0, 17.0), (9.0, 21.0)],
+                &[(15.0, 17.0), (15.0, 21.0)],
+                &[(3.0, 9.0), (7.0, 9.0)],
+                &[(3.0, 15.0), (7.0, 15.0)],
+                &[(17.0, 9.0), (21.0, 9.0)],
+                &[(17.0, 15.0), (21.0, 15.0)],
+            ],
         }
     }
 }
 
-/// The icon, and whether it is drawn in the secondary text colour.
-struct IconProgram(Icon, bool);
+/// The icon and its colour.
+struct IconProgram(Icon, fn(&Theme) -> Color);
 
 impl<Message> canvas::Program<Message> for IconProgram {
     type State = ();
@@ -385,11 +486,7 @@ impl<Message> canvas::Program<Message> for IconProgram {
                 }
             }
         });
-        let color = if self.1 {
-            secondary_text(theme)
-        } else {
-            theme.palette().text
-        };
+        let color = (self.1)(theme);
         if self.0 == Icon::Caret {
             frame.fill(&path, color);
             return vec![frame.into_geometry()];
@@ -408,16 +505,20 @@ impl<Message> canvas::Program<Message> for IconProgram {
 }
 
 pub fn icon<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
-    icon_with(i, size, false)
+    icon_colored(i, size, |t| t.palette().text)
 }
 
 /// An icon in the secondary text colour.
 pub fn icon_muted<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
-    icon_with(i, size, true)
+    icon_colored(i, size, secondary_text)
 }
 
-fn icon_with<'a, Message: 'a>(i: Icon, size: f32, muted: bool) -> Element<'a, Message> {
-    canvas::Canvas::new(IconProgram(i, muted))
+pub fn icon_colored<'a, Message: 'a>(
+    i: Icon,
+    size: f32,
+    color: fn(&Theme) -> Color,
+) -> Element<'a, Message> {
+    canvas::Canvas::new(IconProgram(i, color))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .into()
