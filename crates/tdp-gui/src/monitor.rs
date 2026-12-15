@@ -1,0 +1,156 @@
+//! Live readings for the Status tab: temperature from the kernel's k10temp
+//! sensor (no root needed) and power usage from the daemon's ryzenadj info.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tdp_core::ryzenadj::Info;
+
+pub const HWMON_ROOT: &str = "/sys/class/hwmon";
+/// 5 minutes of temperature at one sample a second.
+pub const TEMP_SAMPLES: usize = 300;
+/// 5 minutes of power usage at one sample every 5 seconds.
+pub const POWER_SAMPLES: usize = 60;
+/// How far back the graphs reach.
+pub const WINDOW: Duration = Duration::from_secs(300);
+
+/// `temp1_input` (Tctl) of the hwmon device named `k10temp`.
+pub fn find_k10temp(root: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(root).ok()?.flatten().find_map(|e| {
+        let dir = e.path();
+        let name = std::fs::read_to_string(dir.join("name")).ok()?;
+        (name.trim() == "k10temp").then(|| dir.join("temp1_input"))
+    })
+}
+
+/// Degrees Celsius from a millidegree hwmon file.
+pub fn read_temp_c(input: &Path) -> Option<f32> {
+    let milli: i32 = std::fs::read_to_string(input).ok()?.trim().parse().ok()?;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "temperatures are far below 2^24"
+    )]
+    Some(milli as f32 / 1000.0)
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "watts and °C fit in f32")]
+fn info_value(info: &Info, key: &str) -> Option<f32> {
+    info.values.get(key).map(|v| *v as f32)
+}
+
+pub fn power_from_info(info: &Info) -> Option<f32> {
+    info_value(info, "SOCKET POWER")
+}
+
+pub fn temp_from_info(info: &Info) -> Option<f32> {
+    info_value(info, "THM VALUE CORE")
+}
+
+/// The most recent samples, oldest first.
+#[derive(Debug, Clone)]
+pub struct History {
+    cap: usize,
+    samples: VecDeque<(Instant, f32)>,
+}
+
+impl History {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            samples: VecDeque::with_capacity(cap),
+        }
+    }
+
+    pub fn push(&mut self, at: Instant, v: f32) {
+        if self.samples.len() == self.cap {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((at, v));
+    }
+
+    pub fn latest(&self) -> Option<f32> {
+        self.samples.back().map(|(_, v)| *v)
+    }
+
+    /// `(seconds ago, value)` for the samples within [`WINDOW`] of `now`.
+    pub fn points(&self, now: Instant) -> Vec<(f32, f32)> {
+        self.samples
+            .iter()
+            .map(|(at, v)| (now.saturating_duration_since(*at), *v))
+            .filter(|(ago, _)| *ago <= WINDOW)
+            .map(|(ago, v)| (ago.as_secs_f32(), v))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn hwmon(name: &str, sensors: &[(&str, &[(&str, &str)])]) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("tdp-gui-hwmon-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (dir, files) in sensors {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            for (f, v) in *files {
+                fs::write(root.join(dir).join(f), v).unwrap();
+            }
+        }
+        root
+    }
+
+    #[test]
+    fn finds_k10temp_among_sensors() {
+        let root = hwmon(
+            "found",
+            &[
+                (
+                    "hwmon0",
+                    &[("name", "acpitz\n"), ("temp1_input", "30000\n")],
+                ),
+                (
+                    "hwmon1",
+                    &[("name", "k10temp\n"), ("temp1_input", "49875\n")],
+                ),
+            ],
+        );
+        let p = find_k10temp(&root).unwrap();
+        assert_eq!(read_temp_c(&p), Some(49.875));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_k10temp_returns_none() {
+        let root = hwmon("missing", &[("hwmon0", &[("name", "acpitz\n")])]);
+        assert_eq!(find_k10temp(&root), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn info_readings() {
+        let info = tdp_core::ryzenadj::parse_info(
+            "| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n",
+        );
+        assert_eq!(
+            (power_from_info(&info), temp_from_info(&info)),
+            (Some(4.5), Some(61.0))
+        );
+    }
+
+    #[test]
+    fn history_caps_and_windows() {
+        let t0 = Instant::now();
+        let mut h = History::new(3);
+        for (i, v) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+            h.push(t0 + Duration::from_secs(i as u64), v);
+        }
+        assert_eq!(h.latest(), Some(4.0));
+        assert_eq!(
+            h.points(t0 + Duration::from_secs(3)),
+            vec![(2.0, 2.0), (1.0, 3.0), (0.0, 4.0)]
+        );
+        assert_eq!(h.points(t0 + Duration::from_secs(400)), vec![]);
+    }
+}
