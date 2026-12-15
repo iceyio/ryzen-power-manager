@@ -35,7 +35,8 @@ for bin in ryzenadj tdpd tdpctl tdp-tray; do
   [[ -x /usr/local/bin/$bin ]] || fail "/usr/local/bin/$bin missing"
 done
 found=$(command -v ryzenadj || true)
-[[ $found == /usr/local/bin/ryzenadj ]] || fail "ryzenadj resolves to '$found' with PATH=$PATH"
+# Fedora links /usr/local/sbin to /usr/local/bin, which comes first on PATH.
+[[ -n $found && $(realpath "$found") == /usr/local/bin/ryzenadj ]] || fail "ryzenadj resolves to '$found' with PATH=$PATH"
 # --help exits before ryzenadj touches the hardware.
 help=$(ryzenadj --help 2>&1 || true)
 grep -qi usage <<<"$help" || fail "ryzenadj --help printed: $help"
