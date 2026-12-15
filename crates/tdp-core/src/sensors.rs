@@ -1,6 +1,7 @@
-//! Live readings: temperature from the kernel's k10temp sensor (no root
-//! needed) and power usage from ryzenadj's info table, with a short history
-//! for the GUI's graphs.
+//! Live readings: temperature from the kernel's k10temp sensor, CPU clock
+//! from cpufreq and CPU usage from `/proc/stat` (none need root), and power
+//! usage from ryzenadj's info table, with a short history for the GUI's
+//! graphs.
 
 use crate::ryzenadj::Info;
 use std::collections::VecDeque;
@@ -49,6 +50,91 @@ pub fn power_from_info(info: &Info) -> Option<f32> {
 
 pub fn temp_from_info(info: &Info) -> Option<f32> {
     info_value(info, "THM VALUE CORE")
+}
+
+pub const CPU_ROOT: &str = "/sys/devices/system/cpu";
+pub const PROC_STAT: &str = "/proc/stat";
+/// 5 minutes of CPU clock at one sample a second (the GUI's own history).
+pub const CLOCK_SAMPLES: usize = 300;
+/// 5 minutes of CPU usage at one sample a second (the GUI's own history).
+pub const USAGE_SAMPLES: usize = 300;
+
+/// GHz values of `cpuN/cpufreq/<file>` (kHz) for every CPU under `cpu_root`.
+fn cpufreq_ghz(cpu_root: &Path, file: &str) -> Vec<f32> {
+    let Ok(dir) = std::fs::read_dir(cpu_root) else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.strip_prefix("cpu")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|e| {
+            let khz: u32 = std::fs::read_to_string(e.path().join("cpufreq").join(file))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            #[expect(clippy::cast_precision_loss, reason = "clocks are far below 2^24 kHz")]
+            Some(khz as f32 / 1_000_000.0)
+        })
+        .collect()
+}
+
+/// The mean current clock of all CPUs, in GHz.
+pub fn read_clock_ghz(cpu_root: &Path) -> Option<f32> {
+    let all = cpufreq_ghz(cpu_root, "scaling_cur_freq");
+    #[expect(clippy::cast_precision_loss, reason = "CPU counts are small")]
+    (!all.is_empty()).then(|| all.iter().sum::<f32>() / all.len() as f32)
+}
+
+/// The highest clock any CPU can reach, in GHz.
+pub fn max_clock_ghz(cpu_root: &Path) -> Option<f32> {
+    cpufreq_ghz(cpu_root, "cpuinfo_max_freq")
+        .into_iter()
+        .reduce(f32::max)
+}
+
+/// Idle and total jiffies from the aggregate `cpu` line of `/proc/stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimes {
+    pub idle: u64,
+    pub total: u64,
+}
+
+/// Parses `/proc/stat`'s text. Idle includes iowait; total is user, nice,
+/// system, idle, iowait, irq, softirq and steal.
+pub fn read_cpu_times(proc_stat: &str) -> Option<CpuTimes> {
+    let line = proc_stat.lines().find(|l| l.starts_with("cpu "))?;
+    let f: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if f.len() < 5 {
+        return None;
+    }
+    Some(CpuTimes {
+        idle: f[3] + f[4],
+        total: f.iter().sum(),
+    })
+}
+
+/// Percent of time busy between two reads. `None` when no time passed or a
+/// counter went backwards.
+pub fn usage_percent(prev: CpuTimes, cur: CpuTimes) -> Option<f32> {
+    let total = cur.total.checked_sub(prev.total)?;
+    let idle = cur.idle.checked_sub(prev.idle)?;
+    if total == 0 || idle > total {
+        return None;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "jiffy deltas are small")]
+    let busy = 1.0 - idle as f32 / total as f32;
+    Some((busy * 100.0).clamp(0.0, 100.0))
 }
 
 /// The most recent samples, oldest first.
@@ -193,6 +279,93 @@ mod tests {
         // Oldest dropped when over capacity.
         let h = History::from_points(2, now, &[(30.0, 1.0), (10.0, 2.0), (0.0, 3.0)]);
         assert_eq!(h.points(now).len(), 2);
+    }
+
+    fn cpu_root(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("tdp-core-cpu-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for (f, v) in files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, v).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn clock_is_mean_of_cores() {
+        let root = cpu_root(
+            "mean",
+            &[
+                ("cpu0/cpufreq/scaling_cur_freq", "2000000\n"),
+                ("cpu1/cpufreq/scaling_cur_freq", "3000000\n"),
+                ("cpufreq/scaling_cur_freq", "9000000\n"),
+                ("cpuidle/scaling_cur_freq", "9000000\n"),
+            ],
+        );
+        assert_eq!(read_clock_ghz(&root), Some(2.5));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn max_clock_is_largest() {
+        let root = cpu_root(
+            "max",
+            &[
+                ("cpu0/cpufreq/cpuinfo_max_freq", "3700000\n"),
+                ("cpu1/cpufreq/cpuinfo_max_freq", "3600000\n"),
+            ],
+        );
+        assert!((max_clock_ghz(&root).unwrap() - 3.7).abs() < 1e-4);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clock_none_without_cpufreq() {
+        let root = cpu_root("none", &[("cpu0/online", "1\n")]);
+        assert_eq!(read_clock_ghz(&root), None);
+        assert_eq!(max_clock_ghz(&root), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cpu_times_parse() {
+        let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8\n";
+        assert_eq!(
+            read_cpu_times(stat),
+            Some(CpuTimes {
+                idle: 850,
+                total: 1000
+            })
+        );
+    }
+
+    #[test]
+    fn usage_from_two_reads() {
+        let prev = CpuTimes {
+            idle: 850,
+            total: 1000,
+        };
+        let cur = CpuTimes {
+            idle: 900,
+            total: 1200,
+        };
+        assert_eq!(usage_percent(prev, cur), Some(75.0));
+    }
+
+    #[test]
+    fn usage_none_on_zero_delta() {
+        let t = CpuTimes {
+            idle: 850,
+            total: 1000,
+        };
+        assert_eq!(usage_percent(t, t), None);
+        let back = CpuTimes {
+            idle: 800,
+            total: 900,
+        };
+        assert_eq!(usage_percent(t, back), None);
     }
 
     #[test]
