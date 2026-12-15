@@ -1,7 +1,7 @@
 //! The window's three tabs, laid out after mockup v9.
 
 use crate::actions::{check_label, state_label};
-use crate::app::{Action, App, Dialog, Loaded, Message, Tab};
+use crate::app::{Action, App, Dialog, Loaded, Log, Message, Tab};
 use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
 use crate::widgets::{
@@ -224,14 +224,15 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
         }
         Dialog::Logs(log) => {
             let body = match log {
-                Some(t) => scrollable(text(t.as_str()).font(Font::MONOSPACE).size(12))
+                Log::Loading => text("Loading…").style(muted).into(),
+                Log::Text(t) => scrollable(text(t.as_str()).font(Font::MONOSPACE).size(12))
                     .height(300)
                     .width(Length::Fill)
                     .into(),
-                None => text("Logs unavailable").into(),
+                Log::Unavailable => text("Logs unavailable").into(),
             };
             let mut b = vec![];
-            if log.is_some() {
+            if matches!(log, Log::Text(_)) {
                 b.push(btn("Copy".into(), secondary_button, Message::CopyLogs));
             }
             b.push(btn("Close".into(), primary_button, Message::CloseDialog));

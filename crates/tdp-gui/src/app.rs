@@ -108,14 +108,21 @@ pub enum Action {
     Reset,
 }
 
-/// The dialog over the window. `None` inside means still loading; for the
-/// log it also means unavailable.
+/// The dialog over the window. `None` inside means still loading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     Repair(Option<Vec<(Check, State)>>),
-    Logs(Option<String>),
+    Logs(Log),
     Uninstall,
     Reset,
+}
+
+/// The Logs dialog's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Log {
+    Loading,
+    Unavailable,
+    Text(String),
 }
 
 #[derive(Debug, Clone)]
@@ -665,7 +672,12 @@ impl App {
                 self.notice = Some(msg);
                 if a == Action::Redetect && saved {
                     self.class = tdp_core::cpu::detect().map_or(CpuClass::Unknown, |c| c.class);
-                    self.reload();
+                    if self.is_dirty() {
+                        // Keep unsaved edits; only the file and envelope refresh.
+                        self.loaded = load(&self.config_path, self.class);
+                    } else {
+                        self.reload();
+                    }
                 }
             }
         }
@@ -678,16 +690,16 @@ impl App {
             Message::Action(a) => return self.start(a),
             Message::ActionDone(a, o) => return self.action_done(a, &o),
             Message::ShowLogs if self.busy.is_none() => {
-                self.open(Dialog::Logs(None));
+                self.open(Dialog::Logs(Log::Loading));
                 return Task::perform(off_thread(actions::read_logs), Message::Logs);
             }
             Message::Logs(t) => {
                 if let Some(Dialog::Logs(l)) = &mut self.dialog {
-                    *l = t;
+                    *l = t.map_or(Log::Unavailable, Log::Text);
                 }
             }
             Message::CopyLogs => {
-                if let Some(Dialog::Logs(Some(t))) = &self.dialog {
+                if let Some(Dialog::Logs(Log::Text(t))) = &self.dialog {
                     return iced::clipboard::write(t.clone());
                 }
             }
@@ -1125,6 +1137,27 @@ mod tests {
         assert_eq!(a.dialog_notice, Some("pacman failed".into()));
         assert!(path.exists());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn redetect_keeps_draft() {
+        let mut a = app();
+        send(&mut a, Message::SetReapply(120));
+        send(
+            &mut a,
+            Message::ActionDone(Action::Redetect, SaveOutcome::Saved),
+        );
+        assert!(a.is_dirty());
+        assert_eq!(a.draft.as_ref().unwrap().daemon.reapply_interval_secs, 120);
+    }
+
+    #[test]
+    fn logs_loading_is_not_unavailable() {
+        let mut a = app();
+        send(&mut a, Message::ShowLogs);
+        assert_eq!(a.dialog, Some(Dialog::Logs(Log::Loading)));
+        send(&mut a, Message::Logs(None));
+        assert_eq!(a.dialog, Some(Dialog::Logs(Log::Unavailable)));
     }
 
     #[test]
