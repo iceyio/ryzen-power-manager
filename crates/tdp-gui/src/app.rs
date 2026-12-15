@@ -1,6 +1,7 @@
 //! Window state and the update logic: draft edits, live readings, mode
 //! changes and saving.
 
+use crate::actions::{self, Cmd};
 use crate::edit::{self, EditError, Field};
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use tdp_core::config::Config;
 use tdp_core::cpu::CpuClass;
 use tdp_core::envelope::Envelope;
+use tdp_core::health::{self, Check, State};
 use tdp_core::ipc::{Request, Response, Status, call};
 use tdp_core::mode::Mode;
 use tdp_core::sensors::{self as monitor, History};
@@ -70,6 +72,9 @@ pub struct App {
     pub service_state: String,
     /// The action whose command is running; the tiles wait for it.
     pub busy: Option<Action>,
+    pub dialog: Option<Dialog>,
+    /// The last action's result, shown inside the open dialog.
+    pub dialog_notice: Option<String>,
     /// Like `daemon_history`, for clock and usage (older daemons lack them).
     daemon_cpu_history: bool,
     prev_times: Option<monitor::CpuTimes>,
@@ -95,12 +100,21 @@ pub type Readings = Series4;
 
 /// The Settings tiles that run something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "the confirm dialogs send Uninstall and Reset")]
 pub enum Action {
     Repair,
     Restart,
     Uninstall,
     Redetect,
+    Reset,
+}
+
+/// The dialog over the window. `None` inside means still loading; for the
+/// log it also means unavailable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialog {
+    Repair(Option<Vec<(Check, State)>>),
+    Logs(Option<String>),
+    Uninstall,
     Reset,
 }
 
@@ -119,7 +133,8 @@ pub enum Message {
     StartRename(String),
     RenameText(String),
     RenameCommit,
-    RenameCancel,
+    /// Closes the dialog, or else cancels a rename.
+    Escape,
     Delete(String),
     Reset,
     SetField(Field, u32),
@@ -138,9 +153,16 @@ pub enum Message {
     CloseRequested(window::Id),
     ConfirmClose(bool),
     Action(Action),
+    ActionDone(Action, SaveOutcome),
     ShowLogs,
+    Logs(Option<String>),
+    CopyLogs,
     ConfirmUninstall,
     ConfirmReset,
+    Checked(Vec<(Check, State)>),
+    Fix,
+    CloseDialog,
+    ServiceState(&'static str),
 }
 
 /// The daemon request a mode control sends.
@@ -158,13 +180,13 @@ pub fn mode_request(m: &Message, status: &Status) -> Option<Request> {
 /// The rename field's widget id, so it can take focus.
 pub const RENAME_ID: &str = "rename";
 
-/// Esc cancels a rename. The focused text field captures Esc, so this looks
-/// at captured events too.
+/// Esc closes a dialog or cancels a rename. The focused text field captures
+/// Esc, so this looks at captured events too.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "event::listen_with fixes the signature"
 )]
-fn escape_cancels(
+fn escape_pressed(
     event: iced::Event,
     _status: iced::event::Status,
     _window: window::Id,
@@ -173,7 +195,7 @@ fn escape_cancels(
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             ..
-        }) => Some(Message::RenameCancel),
+        }) => Some(Message::Escape),
         _ => None,
     }
 }
@@ -187,14 +209,13 @@ pub fn after_save(outcome: &SaveOutcome, repin: Option<String>) -> Option<Reques
 }
 
 /// Runs blocking work on its own thread so the window stays responsive.
-fn off_thread<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> impl Future<Output = T> {
+/// The thread starts only when the task runs, so a dropped task runs nothing.
+async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    async move { rx.await.expect("worker thread finished without a result") }
+    rx.await.expect("worker thread finished without a result")
 }
 
 fn daemon(req: &Request) -> Result<Status, String> {
@@ -274,6 +295,8 @@ impl App {
             daemon_history: false,
             service_state: "–".into(),
             busy: None,
+            dialog: None,
+            dialog_notice: None,
             daemon_cpu_history: false,
             prev_times: None,
             prefs_path,
@@ -368,8 +391,8 @@ impl App {
             system::theme_changes().map(Message::SystemTheme),
             window::close_requests().map(Message::CloseRequested),
         ];
-        if self.renaming.is_some() {
-            subs.push(iced::event::listen_with(escape_cancels));
+        if self.renaming.is_some() || self.dialog.is_some() {
+            subs.push(iced::event::listen_with(escape_pressed));
         }
         Subscription::batch(subs)
     }
@@ -527,7 +550,6 @@ impl App {
                 }
             }
             Message::RenameCommit => self.rename_commit(),
-            Message::RenameCancel => self.renaming = None,
             Message::Delete(name) => {
                 if let Some(m) = self.pinned_message(&name) {
                     self.notice = Some(m.into());
@@ -556,6 +578,143 @@ impl App {
         }
     }
 
+    /// Opens `d` unless an action is running.
+    fn open(&mut self, d: Dialog) {
+        if self.busy.is_none() {
+            self.dialog = Some(d);
+            self.dialog_notice = None;
+        }
+    }
+
+    /// Runs `cmd` as root off-thread; `ActionDone(a, ..)` reports back.
+    fn run_admin(&mut self, a: Action, cmd: Cmd) -> Task<Message> {
+        self.busy = Some(a);
+        self.dialog_notice = None;
+        Task::perform(off_thread(move || actions::run_admin(cmd)), move |o| {
+            Message::ActionDone(a, o)
+        })
+    }
+
+    /// Runs the Repair checks as the user, off-thread.
+    fn check(&self) -> Task<Message> {
+        let (path, class) = (self.config_path.clone(), self.class);
+        Task::perform(
+            off_thread(move || {
+                let status = daemon(&Request::Status { info: true }).ok();
+                health::evaluate(&actions::gather_facts(&path, class, status.as_ref()))
+            }),
+            Message::Checked,
+        )
+    }
+
+    /// Saves the shipped defaults, keeping `[advanced]` and `[envelope]`:
+    /// the save path refuses changes to them, and the GUI cannot edit them.
+    fn reset(&mut self) -> Task<Message> {
+        let Ok(loaded) = &self.loaded else {
+            return Task::none();
+        };
+        let mut cfg = Config::builtin();
+        cfg.advanced = loaded.cfg.advanced.clone();
+        cfg.envelope = loaded.cfg.envelope.clone();
+        if !cfg.profiles.contains_key(&self.selected) {
+            self.selected = first_profile(&cfg);
+        }
+        self.draft = (cfg != loaded.cfg).then_some(cfg);
+        self.renaming = None;
+        self.repin = None;
+        self.dialog = None;
+        self.save()
+    }
+
+    fn start(&mut self, a: Action) -> Task<Message> {
+        if self.busy.is_some() {
+            return Task::none();
+        }
+        match a {
+            Action::Repair => {
+                self.open(Dialog::Repair(None));
+                self.check()
+            }
+            Action::Restart | Action::Redetect => self.run_admin(a, Cmd::Restart),
+            Action::Uninstall => self.run_admin(a, Cmd::Uninstall),
+            Action::Reset => self.reset(),
+        }
+    }
+
+    fn action_done(&mut self, a: Action, o: &SaveOutcome) -> Task<Message> {
+        self.busy = None;
+        let msg = actions::action_message(o);
+        let saved = *o == SaveOutcome::Saved;
+        match a {
+            Action::Repair => {
+                self.dialog_notice = Some(msg);
+                return self.check();
+            }
+            Action::Uninstall if saved => {
+                if let Some(p) = &self.prefs_path {
+                    let _ = std::fs::remove_file(p);
+                }
+                actions::stop_tray();
+                return iced::exit();
+            }
+            Action::Uninstall => {
+                self.dialog = Some(Dialog::Uninstall);
+                self.dialog_notice = Some(msg);
+            }
+            Action::Restart | Action::Redetect | Action::Reset => {
+                self.notice = Some(msg);
+                if a == Action::Redetect && saved {
+                    self.class = tdp_core::cpu::detect().map_or(CpuClass::Unknown, |c| c.class);
+                    self.reload();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Messages from the Service and Hardware cards and their dialogs.
+    fn update_action(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::Action(a) => return self.start(a),
+            Message::ActionDone(a, o) => return self.action_done(a, &o),
+            Message::ShowLogs if self.busy.is_none() => {
+                self.open(Dialog::Logs(None));
+                return Task::perform(off_thread(actions::read_logs), Message::Logs);
+            }
+            Message::Logs(t) => {
+                if let Some(Dialog::Logs(l)) = &mut self.dialog {
+                    *l = t;
+                }
+            }
+            Message::CopyLogs => {
+                if let Some(Dialog::Logs(Some(t))) = &self.dialog {
+                    return iced::clipboard::write(t.clone());
+                }
+            }
+            Message::ConfirmUninstall => self.open(Dialog::Uninstall),
+            Message::ConfirmReset => self.open(Dialog::Reset),
+            Message::Checked(c) => {
+                if let Some(Dialog::Repair(r)) = &mut self.dialog {
+                    *r = Some(c);
+                }
+            }
+            Message::Fix => {
+                if self.busy.is_none() && matches!(self.dialog, Some(Dialog::Repair(_))) {
+                    return self.run_admin(Action::Repair, Cmd::Repair);
+                }
+            }
+            Message::CloseDialog => {
+                if self.busy.is_none() {
+                    self.dialog = None;
+                    self.dialog_notice = None;
+                }
+            }
+            Message::ServiceState(s) => self.service_state = s.into(),
+            _ => {}
+        }
+        Task::none()
+    }
+
     pub fn update(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::StartRename(name) => {
@@ -565,10 +724,17 @@ impl App {
             Message::Tab(t) => self.tab = t,
             Message::SensorTick => self.sample_locally(),
             Message::StatusTick => {
-                return Task::batch([
+                let mut tasks = vec![
                     ask_daemon(Request::Status { info: false }, Message::Status),
                     Task::perform(off_thread(daemon_history), Message::History),
-                ]);
+                ];
+                if self.tab == Tab::Settings {
+                    tasks.push(Task::perform(
+                        off_thread(actions::read_service_state),
+                        Message::ServiceState,
+                    ));
+                }
+                return Task::batch(tasks);
             }
             Message::Status(r) => self.status = r,
             Message::History(r) => self.history(r),
@@ -581,7 +747,6 @@ impl App {
             | Message::New
             | Message::RenameText(_)
             | Message::RenameCommit
-            | Message::RenameCancel
             | Message::Delete(_)
             | Message::Reset
             | Message::SetField(..)) => self.update_profile(m),
@@ -625,8 +790,21 @@ impl App {
                 self.close_id = Some(id);
                 self.confirm_close = true;
             }
-            Message::Action(a) => log::debug!("{a:?} is not wired up yet"),
-            Message::ShowLogs | Message::ConfirmUninstall | Message::ConfirmReset => {}
+            Message::Escape if self.dialog.is_some() => {
+                return self.update_action(Message::CloseDialog);
+            }
+            Message::Escape => self.renaming = None,
+            m @ (Message::Action(_)
+            | Message::ActionDone(..)
+            | Message::ShowLogs
+            | Message::Logs(_)
+            | Message::CopyLogs
+            | Message::ConfirmUninstall
+            | Message::ConfirmReset
+            | Message::Checked(_)
+            | Message::Fix
+            | Message::CloseDialog
+            | Message::ServiceState(_)) => return self.update_action(m),
             Message::ConfirmClose(close) => {
                 self.confirm_close = false;
                 if close && let Some(id) = self.close_id.take() {
@@ -774,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_cancels_rename_even_when_the_field_has_it() {
+    fn escape_closes_dialog_or_cancels_rename_even_when_the_field_has_it() {
         use iced::keyboard::{Event as Key, Location, Modifiers, key};
         let press = |k: keyboard::Key| {
             iced::Event::Keyboard(Key::KeyPressed {
@@ -791,12 +969,12 @@ mod tests {
         let id = window::Id::unique();
         for status in [iced::event::Status::Captured, iced::event::Status::Ignored] {
             assert!(matches!(
-                escape_cancels(esc.clone(), status, id),
-                Some(Message::RenameCancel)
+                escape_pressed(esc.clone(), status, id),
+                Some(Message::Escape)
             ));
         }
         let a = press(keyboard::Key::Character("a".into()));
-        assert!(escape_cancels(a, iced::event::Status::Ignored, id).is_none());
+        assert!(escape_pressed(a, iced::event::Status::Ignored, id).is_none());
     }
 
     #[test]
@@ -920,5 +1098,48 @@ mod tests {
         assert!(a.confirm_close);
         send(&mut a, Message::ConfirmClose(false));
         assert!(!a.confirm_close);
+    }
+
+    #[test]
+    fn second_action_ignored_while_busy() {
+        let mut a = app();
+        a.busy = Some(Action::Restart);
+        send(&mut a, Message::Action(Action::Repair));
+        assert!(a.dialog.is_none());
+    }
+
+    #[test]
+    fn uninstall_failure_keeps_window() {
+        let mut a = app_with(DEFAULT_CONFIG_TOML, "uninstall");
+        send(&mut a, Message::SetTheme(ThemePref::Dark));
+        let path = a.prefs_path.clone().unwrap();
+        assert!(path.exists());
+        send(
+            &mut a,
+            Message::ActionDone(
+                Action::Uninstall,
+                SaveOutcome::Failed("pacman failed".into()),
+            ),
+        );
+        assert_eq!(a.dialog, Some(Dialog::Uninstall));
+        assert_eq!(a.dialog_notice, Some("pacman failed".into()));
+        assert!(path.exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reset_keeps_advanced_and_envelope() {
+        let text = DEFAULT_CONFIG_TOML
+            .replace("force = false", "force = true")
+            .replace("# [envelope]", "[envelope]\nstapm_max_w = 30")
+            .replace("reapply_interval_secs = 60", "reapply_interval_secs = 45");
+        let mut a = app_with(&text, "reset");
+        send(&mut a, Message::Action(Action::Reset));
+        let draft = a.draft.as_ref().unwrap();
+        let defaults = Config::parse(DEFAULT_CONFIG_TOML).unwrap();
+        assert!(draft.advanced.force);
+        assert_eq!(draft.envelope.stapm_max_w, Some(30));
+        assert_eq!(draft.profiles, defaults.profiles);
+        assert_eq!(draft.daemon, defaults.daemon);
     }
 }

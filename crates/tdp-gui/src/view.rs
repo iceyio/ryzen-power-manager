@@ -1,20 +1,22 @@
 //! The window's three tabs, laid out after mockup v9.
 
-use crate::app::{Action, App, Loaded, Message, Tab};
+use crate::actions::{check_label, state_label};
+use crate::app::{Action, App, Dialog, Loaded, Message, Tab};
 use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
 use crate::widgets::{
     Gauge, Graph, Icon, axis_max, icon, icon_colored, icon_muted, secondary_text, surfaces,
 };
 use iced::widget::{
-    Column, Row, button, canvas, column, container, pick_list, radio, responsive, row, rule,
-    scrollable, slider, space, text, text_input, tooltip,
+    Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, radio,
+    responsive, row, rule, scrollable, slider, space, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Theme, font};
 use std::fmt;
 use std::time::Instant;
 use tdp_core::config::{Config, Profile};
 use tdp_core::envelope::Envelope;
+use tdp_core::health::{self, Check, State};
 use tdp_core::mode::Mode;
 
 const BOLD: Font = Font {
@@ -89,6 +91,15 @@ fn primary_button(t: &Theme, status: button::Status) -> button::Style {
         text_color: Color::WHITE,
         border: outline(Color::TRANSPARENT),
         ..button::primary(t, status)
+    }
+}
+
+/// The confirm button of a dialog that destroys something.
+fn danger_button(t: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: Color::WHITE,
+        border: outline(Color::TRANSPARENT),
+        ..button::danger(t, status)
     }
 }
 
@@ -184,7 +195,105 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(bar) = bottom_bar(app) {
         col = col.push(rule::horizontal(1)).push(bar);
     }
-    col.into()
+    match &app.dialog {
+        Some(d) => stack![col, opaque(dialog_layer(app, d))].into(),
+        None => col.into(),
+    }
+}
+
+/// A dimmed backdrop with the dialog card in the middle. Clicking the
+/// backdrop closes it; the card itself takes its own clicks.
+fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
+    let on = |m: Message| app.busy.is_none().then_some(m);
+    let btn = |label: String, style: fn(&Theme, button::Status) -> button::Style, m| {
+        Element::from(button(text(label)).style(style).on_press_maybe(on(m)))
+    };
+    let (head, body, buttons, width): (_, Element<'a, Message>, _, _) = match d {
+        Dialog::Repair(checks) => {
+            let n = checks.as_deref().map_or(0, |c| health::problems(c).len());
+            let mut b = vec![btn("Close".into(), secondary_button, Message::CloseDialog)];
+            if n > 0 {
+                let label = if n == 1 {
+                    "Fix 1 problem".into()
+                } else {
+                    format!("Fix {n} problems")
+                };
+                b.push(btn(label, primary_button, Message::Fix));
+            }
+            ("Repair", repair_rows(checks.as_deref()), b, 520)
+        }
+        Dialog::Logs(log) => {
+            let body = match log {
+                Some(t) => scrollable(text(t.as_str()).font(Font::MONOSPACE).size(12))
+                    .height(300)
+                    .width(Length::Fill)
+                    .into(),
+                None => text("Logs unavailable").into(),
+            };
+            let mut b = vec![];
+            if log.is_some() {
+                b.push(btn("Copy".into(), secondary_button, Message::CopyLogs));
+            }
+            b.push(btn("Close".into(), primary_button, Message::CloseDialog));
+            ("Logs", body, b, 720)
+        }
+        Dialog::Uninstall => (
+            "Uninstall Ryzen TDP Manager?",
+            text("This removes the app, the service and your settings.").into(),
+            vec![
+                btn("Cancel".into(), secondary_button, Message::CloseDialog),
+                btn(
+                    "Uninstall".into(),
+                    danger_button,
+                    Message::Action(Action::Uninstall),
+                ),
+            ],
+            520,
+        ),
+        Dialog::Reset => (
+            "Reset all settings?",
+            text("Your profiles and settings go back to the defaults.").into(),
+            vec![
+                btn("Cancel".into(), secondary_button, Message::CloseDialog),
+                btn(
+                    "Reset".into(),
+                    danger_button,
+                    Message::Action(Action::Reset),
+                ),
+            ],
+            520,
+        ),
+    };
+    let mut col = column![text(head).font(BOLD).size(16), body].spacing(14);
+    if let Some(n) = &app.dialog_notice {
+        col = col.push(text(n.as_str()));
+    }
+    col = col.push(row![space::horizontal()].extend(buttons).spacing(10));
+    let backdrop = container(opaque(card(col).padding(20).width(width)))
+        .center(Length::Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Color::BLACK.scale_alpha(0.5).into()),
+            ..container::Style::default()
+        });
+    mouse_area(backdrop).on_press(Message::CloseDialog).into()
+}
+
+/// The Repair checks, one row each; problems in the accent color.
+fn repair_rows(checks: Option<&[(Check, State)]>) -> Element<'_, Message> {
+    let Some(checks) = checks else {
+        return text("Checking…").style(muted).into();
+    };
+    Column::with_children(checks.iter().map(|(c, s)| {
+        let mut state = text(state_label(*c, s));
+        if *s == State::Problem {
+            state = state.style(|t: &Theme| text::Style {
+                color: Some(t.palette().primary),
+            });
+        }
+        row![text(check_label(*c)), space::horizontal(), state].into()
+    }))
+    .spacing(10)
+    .into()
 }
 
 fn tab_bar(active: Tab) -> Element<'static, Message> {

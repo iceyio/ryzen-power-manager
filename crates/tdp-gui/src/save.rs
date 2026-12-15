@@ -74,13 +74,23 @@ pub fn save(expected: &str, cfg: &Config) -> SaveOutcome {
         Ok(exe) => tdpctl_path(&exe),
         Err(e) => return SaveOutcome::Failed(format!("cannot find tdpctl: {e}")),
     };
-    save_with(expected, cfg, &tdpctl, Box::new(run_pkexec))
+    save_with(
+        expected,
+        cfg,
+        &tdpctl,
+        Box::new(|t, stdin| run_pkexec_cmd(t, "apply-config", stdin)),
+    )
 }
 
-fn run_pkexec(tdpctl: &Path, stdin: &[u8]) -> std::io::Result<(Option<i32>, String)> {
+/// Runs `pkexec <tdpctl> <cmd>` with `stdin`; returns its exit code and stderr.
+pub fn run_pkexec_cmd(
+    tdpctl: &Path,
+    cmd: &str,
+    stdin: &[u8],
+) -> std::io::Result<(Option<i32>, String)> {
     let mut child = Command::new("pkexec")
         .arg(tdpctl)
-        .arg("apply-config")
+        .arg(cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
