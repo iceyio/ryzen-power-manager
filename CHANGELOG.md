@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-15
+
 ### Added
 
 - `install.sh` works on any systemd x86_64 distribution and can be piped
@@ -127,7 +129,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.4
 [0.1.3]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.3
 [0.1.2]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.2
 [0.1.1]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.1
