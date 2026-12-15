@@ -12,8 +12,7 @@ optdepends=('ryzen_smu-dkms-git: SMU access without iomem=relaxed')
 backup=('etc/ryzen-tdp-manager/config.toml')
 install=ryzen-tdp-manager.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Filled in by updpkgsums after the v$pkgver tag exists.
-sha256sums=('SKIP')
+sha256sums=('4ec5ef513a4bcae42b86d963e3039dbf882ffbcb740c02eeb5c7b58201561fb1')
 
 prepare() {
   cd "$pkgname-$pkgver"
