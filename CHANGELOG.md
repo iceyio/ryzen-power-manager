@@ -15,6 +15,12 @@ All notable changes to this project are documented here. The format follows
 - New `eco` profile (6 / 6 / 8 W, 70 °C), the lowest the envelope allows. The
   shipped config uses it below 20 % battery.
 
+### Fixed
+
+- `tdp-tray`: no longer exits when it starts before the panel that hosts tray
+  icons (common with compositor autostart); it waits and registers once the
+  host appears.
+
 ### Changed
 
 - `tdp-tray`: replaced the per-profile tray icons with a single app icon

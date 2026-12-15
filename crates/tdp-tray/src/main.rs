@@ -305,6 +305,12 @@ impl ksni::Tray for TdpTray {
         tray_pixmaps()
     }
 
+    /// Keeps running without a tray host; ksni registers once one appears.
+    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+        log::warn!("no tray host (StatusNotifierWatcher) yet, waiting for one: {reason:?}");
+        true
+    }
+
     fn tool_tip(&self) -> ksni::ToolTip {
         let description = match &self.view {
             View::Unavailable(e) => {
@@ -483,7 +489,9 @@ fn main() {
         error_at: None,
         action_seq: Arc::clone(&action_seq),
     };
-    let handle = match tray.spawn() {
+    // At login the panel that hosts tray icons may start after us; wait for it
+    // instead of exiting.
+    let handle = match tray.assume_sni_available(true).spawn() {
         Ok(h) => h,
         Err(e) => {
             log::error!("cannot create tray icon (is a StatusNotifierItem host running?): {e}");
