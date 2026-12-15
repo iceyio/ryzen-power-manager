@@ -91,8 +91,8 @@ reapply_interval_secs = 60   # minimum 30
 ac_profile = "balanced"
 battery_profile = "silent"
 default_mode = "auto"        # or "manual"; used only when no state is saved
-# low_battery_percent = 20   # optional, with low_battery_profile
-# low_battery_profile = "silent"
+low_battery_percent = 20     # set both or neither
+low_battery_profile = "eco"
 
 [advanced]
 allow_soc_limits = false     # enables per-profile soc_* limits
@@ -129,6 +129,7 @@ temp_c = 90                  # temperature target (Tctl)
 
 | Profile       | STAPM / slow / fast | Temp  | Notes                                |
 | ------------- | ------------------- | ----- | ------------------------------------ |
+| `eco`         | 6 / 6 / 8 W         | 70 °C | Used at 20 % battery and below       |
 | `silent`      | 8 / 8 / 10 W        | 80 °C | Quiet, longer battery life           |
 | `balanced`    | 15 / 15 / 20 W      | 90 °C | Stock-like for a 15 W chip           |
 | `performance` | 20 / 22 / 25 W      | 90 °C | Above stock                          |

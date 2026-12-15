@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
   `[daemon]`. In auto mode on battery, the daemon switches to the low-battery
   profile at or below that charge and back once it is 5 points higher or AC
   returns.
+- New `eco` profile (6 / 6 / 8 W, 70 °C), the lowest the envelope allows. The
+  shipped config uses it below 20 % battery.
 
 ### Changed
 

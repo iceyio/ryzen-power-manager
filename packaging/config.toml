@@ -14,11 +14,12 @@ reapply_interval_secs = 60
 # Profiles used in auto mode.
 ac_profile = "balanced"
 battery_profile = "silent"
-# Optional: on battery at or below this charge (percent, 1-95), auto mode uses
+# On battery at or below this charge (percent, 1-95), auto mode uses
 # low_battery_profile instead of battery_profile. It switches back once the
-# charge is 5 points above the limit or AC is plugged in. Set both or neither.
-# low_battery_percent = 20
-# low_battery_profile = "silent"
+# charge is 5 points above the limit or AC is plugged in. Set both, or remove
+# both to turn this off.
+low_battery_percent = 20
+low_battery_profile = "eco"
 # "auto" follows AC/battery. "manual" pins ac_profile until `tdpctl set` or
 # `tdpctl auto` is used. Only applies when no saved state exists yet.
 default_mode = "auto"
@@ -56,6 +57,14 @@ force = false
 #   vrm_max_current_a  VDD (CPU core) EDC limit, amps
 #   soc_current_a      SoC rail TDC limit, amps (needs allow_soc_limits)
 #   soc_max_current_a  SoC rail EDC limit, amps (needs allow_soc_limits)
+
+# Lowest the envelope allows: stretches the last of the battery. Expect a
+# sluggish desktop.
+[profiles.eco]
+stapm_w = 6
+slow_w = 6
+fast_w = 8
+temp_c = 70
 
 # Below stock: quieter and cooler, longer battery life.
 [profiles.silent]

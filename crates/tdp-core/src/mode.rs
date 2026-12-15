@@ -108,13 +108,13 @@ mod tests {
     fn low_battery_applies_only_in_auto_on_battery() {
         let mut c = Config::builtin();
         let auto = ModeState::auto();
-        assert_eq!(auto.target(&c.daemon, Some(false), true), "silent", "unset");
-        c.daemon.low_battery_profile = Some("eco".into());
         assert_eq!(auto.target(&c.daemon, Some(false), true), "eco");
         assert_eq!(auto.target(&c.daemon, Some(false), false), "silent");
         assert_eq!(auto.target(&c.daemon, Some(true), true), "balanced");
         let pinned = ModeState::manual("turbo");
         assert_eq!(pinned.target(&c.daemon, Some(false), true), "turbo");
+        c.daemon.low_battery_profile = None;
+        assert_eq!(auto.target(&c.daemon, Some(false), true), "silent", "unset");
     }
 
     #[test]

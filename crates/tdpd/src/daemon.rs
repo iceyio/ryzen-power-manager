@@ -756,6 +756,6 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(active, ["balanced"]);
-        assert_eq!(profiles.len(), 4);
+        assert_eq!(profiles.len(), 5);
     }
 }

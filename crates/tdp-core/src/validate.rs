@@ -421,9 +421,7 @@ mod tests {
     #[test]
     fn checks_low_battery_settings() {
         let mut c = Config::builtin();
-        c.daemon.low_battery_percent = Some(20);
-        c.daemon.low_battery_profile = Some("silent".into());
-        assert_eq!(errors(&c), []);
+        assert_eq!(errors(&c), [], "shipped config");
 
         for (pct, profile, field) in [
             (Some(0), Some("silent"), "low_battery_percent"),

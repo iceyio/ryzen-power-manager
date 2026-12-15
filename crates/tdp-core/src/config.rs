@@ -109,6 +109,10 @@ mod tests {
         let c = Config::builtin();
         let b = &c.profiles["balanced"];
         assert_eq!((b.stapm_w, b.slow_w, b.fast_w, b.temp_c), (15, 15, 20, 90));
+        let e = &c.profiles["eco"];
+        assert_eq!((e.stapm_w, e.slow_w, e.fast_w, e.temp_c), (6, 6, 8, 70));
+        assert_eq!(c.daemon.low_battery_percent, Some(20));
+        assert_eq!(c.daemon.low_battery_profile.as_deref(), Some("eco"));
         let s = &c.profiles["silent"];
         assert_eq!((s.stapm_w, s.slow_w, s.fast_w, s.temp_c), (8, 8, 10, 80));
         assert_eq!(c.daemon.reapply_interval_secs, 60);
@@ -120,8 +124,6 @@ mod tests {
     fn round_trips_through_toml() {
         let mut c = Config::builtin();
         c.envelope.stapm_max_w = Some(28);
-        c.daemon.low_battery_percent = Some(20);
-        c.daemon.low_battery_profile = Some("silent".into());
         c.profiles.get_mut("turbo").unwrap().vrm_current_a = Some(60);
         let again = Config::parse(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(again, c);
