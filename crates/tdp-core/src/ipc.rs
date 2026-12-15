@@ -50,10 +50,15 @@ pub enum Response {
     Error {
         message: String,
     },
-    /// `(seconds ago, value)` pairs, oldest first: °C and watts.
+    /// `(seconds ago, value)` pairs, oldest first: °C, watts, GHz and
+    /// percent. Older daemons send no clock or usage.
     History {
         temp: Vec<(f32, f32)>,
         power: Vec<(f32, f32)>,
+        #[serde(default)]
+        clock: Vec<(f32, f32)>,
+        #[serde(default)]
+        usage: Vec<(f32, f32)>,
     },
 }
 
@@ -157,10 +162,23 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn history_reply_without_clock_parses() {
+        // An older tdpd sends no clock or usage.
+        let r: Response =
+            serde_json::from_str(r#"{"type":"history","temp":[],"power":[]}"#).unwrap();
+        let Response::History { clock, usage, .. } = r else {
+            panic!("expected history");
+        };
+        assert!(clock.is_empty() && usage.is_empty());
+    }
+
+    #[test]
     fn history_reply_round_trips() {
         let r = Response::History {
             temp: vec![(4.0, 50.5), (2.0, 51.0)],
             power: vec![(5.0, 4.5)],
+            clock: vec![(2.0, 2.1)],
+            usage: vec![(2.0, 34.0)],
         };
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""type":"history""#), "{json}");

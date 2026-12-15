@@ -174,7 +174,7 @@ fn daemon(req: &Request) -> Result<Status, String> {
 
 fn daemon_history() -> Result<Readings, String> {
     match call(Path::new(tdp_core::DEFAULT_SOCKET_PATH), &Request::History) {
-        Ok(Response::History { temp, power }) => Ok((temp, power)),
+        Ok(Response::History { temp, power, .. }) => Ok((temp, power)),
         Ok(Response::Error { message }) => Err(message),
         Ok(_) => Err("unexpected reply from the daemon".into()),
         Err(e) => Err(e.to_string()),

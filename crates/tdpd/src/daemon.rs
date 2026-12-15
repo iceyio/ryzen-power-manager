@@ -37,6 +37,9 @@ const POWER_SAMPLE_INTERVAL: Duration = INFO_CACHE;
 const TEMP_HISTORY: usize = 150;
 /// Five minutes of power usage at one sample every 5 s.
 const POWER_HISTORY: usize = 60;
+/// Five minutes of CPU clock and usage at one sample per 2 s tick.
+const CLOCK_HISTORY: usize = 150;
+const USAGE_HISTORY: usize = 150;
 
 pub struct Daemon {
     config_path: PathBuf,
@@ -63,6 +66,8 @@ pub struct Daemon {
     backend_hung: bool,
     temp_history: History,
     power_history: History,
+    clock_history: History,
+    usage_history: History,
     last_power_sample: Option<Instant>,
 }
 
@@ -100,6 +105,8 @@ impl Daemon {
             backend_hung: false,
             temp_history: History::new(TEMP_HISTORY),
             power_history: History::new(POWER_HISTORY),
+            clock_history: History::new(CLOCK_HISTORY),
+            usage_history: History::new(USAGE_HISTORY),
             last_power_sample: None,
         })
     }
@@ -169,9 +176,21 @@ impl Daemon {
     /// Records readings for the GUI's graphs, so they survive closing the
     /// window. `temp_c` comes from k10temp; without it the temperature is
     /// taken from ryzenadj's info table along with power usage.
-    pub fn sample(&mut self, now: Instant, temp_c: Option<f32>) {
+    pub fn sample(
+        &mut self,
+        now: Instant,
+        temp_c: Option<f32>,
+        clock_ghz: Option<f32>,
+        usage_pct: Option<f32>,
+    ) {
         if let Some(t) = temp_c {
             self.temp_history.push(now, t);
+        }
+        if let Some(c) = clock_ghz {
+            self.clock_history.push(now, c);
+        }
+        if let Some(u) = usage_pct {
+            self.usage_history.push(now, u);
         }
         let due = self
             .last_power_sample
@@ -222,6 +241,8 @@ impl Daemon {
             Request::History => Response::History {
                 temp: self.temp_history.points(now),
                 power: self.power_history.points(now),
+                clock: self.clock_history.points(now),
+                usage: self.usage_history.points(now),
             },
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
                 Ok(cfg) => {
@@ -639,20 +660,28 @@ mod tests {
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
         let at = |secs| t0 + Duration::from_secs(secs);
 
-        d.sample(t0, Some(50.0));
+        d.sample(t0, Some(50.0), Some(2.1), Some(34.0));
         assert_eq!(calls(), 1, "first sample reads power");
-        d.sample(at(2), Some(51.0));
+        d.sample(at(2), Some(51.0), None, None);
         assert_eq!(calls(), 1, "power is read every 5 s");
         // Without k10temp the temperature comes from the info table.
-        d.sample(at(6), None);
+        d.sample(at(6), None, Some(3.0), Some(80.0));
         assert_eq!(calls(), 2);
 
-        let Response::History { temp, power } = d.handle(Request::History, at(6)) else {
+        let Response::History {
+            temp,
+            power,
+            clock,
+            usage,
+        } = d.handle(Request::History, at(6))
+        else {
             panic!("expected history");
         };
         let values = |v: &[(f32, f32)]| v.iter().map(|p| p.1).collect::<Vec<_>>();
         assert_eq!(values(&temp), [50.0, 51.0, 61.0]);
         assert_eq!(values(&power), [4.5, 4.5]);
+        assert_eq!(values(&clock), [2.1, 3.0], "missing readings push nothing");
+        assert_eq!(values(&usage), [34.0, 80.0]);
         assert!(
             (temp[0].0 - 6.0).abs() < 0.01,
             "ages are relative to the request"

@@ -87,6 +87,12 @@ fn run(args: Args) -> anyhow::Result<()> {
     if k10temp.is_none() {
         log::info!("no k10temp sensor; temperature history comes from ryzenadj");
     }
+    let cpu_times = || {
+        std::fs::read_to_string(sensors::PROC_STAT)
+            .ok()
+            .and_then(|s| sensors::read_cpu_times(&s))
+    };
+    let mut prev_times = cpu_times();
     daemon.start(Instant::now(), ac(), battery(), resume::suspended_time());
     let mut next_tick = Instant::now() + TICK;
     loop {
@@ -99,9 +105,17 @@ fn run(args: Args) -> anyhow::Result<()> {
         }
         if Instant::now() >= next_tick {
             daemon.tick(Instant::now(), ac(), battery(), resume::suspended_time());
+            let times = cpu_times();
+            let usage = match (prev_times, times) {
+                (Some(p), Some(c)) => sensors::usage_percent(p, c),
+                _ => None,
+            };
+            prev_times = times;
             daemon.sample(
                 Instant::now(),
                 k10temp.as_deref().and_then(sensors::read_temp_c),
+                sensors::read_clock_ghz(std::path::Path::new(sensors::CPU_ROOT)),
+                usage,
             );
             next_tick = Instant::now() + TICK;
         }
