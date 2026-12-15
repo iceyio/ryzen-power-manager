@@ -93,6 +93,8 @@ struct TdpTray {
     error_at: Option<Instant>,
     /// Incremented on every menu action so an in-flight poll cannot overwrite it.
     action_seq: Arc<AtomicU64>,
+    /// tdp-gui next to this binary, when installed.
+    gui: Option<PathBuf>,
 }
 
 impl TdpTray {
@@ -385,8 +387,11 @@ impl ksni::Tray for TdpTray {
                     }
                     .into(),
                     MenuItem::Separator,
-                    quit(),
-                ];
+                ]
+                .into_iter()
+                .chain(self.settings_item())
+                .chain([MenuItem::Separator, quit()])
+                .collect();
             }
             View::Running { status, profiles } => (status, profiles),
         };
@@ -463,8 +468,42 @@ impl ksni::Tray for TdpTray {
         );
 
         items.push(MenuItem::Separator);
+        items.extend(self.settings_item());
+        if self.gui.is_some() {
+            items.push(MenuItem::Separator);
+        }
         items.push(quit());
         items
+    }
+}
+
+impl TdpTray {
+    /// "Settings" opens tdp-gui, when it is installed.
+    fn settings_item(&self) -> Option<MenuItem<Self>> {
+        self.gui.as_ref()?;
+        Some(
+            StandardItem {
+                label: "Settings".into(),
+                icon_name: "preferences-system".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let Some(gui) = this.gui.clone() else { return };
+                    match std::process::Command::new(&gui).spawn() {
+                        Ok(mut child) => {
+                            // Reap the child when the window closes.
+                            std::thread::spawn(move || child.wait());
+                        }
+                        Err(e) => {
+                            let message = format!("cannot start {}: {e}", gui.display());
+                            log::warn!("{message}");
+                            this.error = Some(message);
+                            this.error_at = Some(Instant::now());
+                        }
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        )
     }
 }
 
@@ -488,6 +527,10 @@ fn main() {
         error: None,
         error_at: None,
         action_seq: Arc::clone(&action_seq),
+        gui: std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("tdp-gui")))
+            .filter(|p| p.exists()),
     };
     // At login the panel that hosts tray icons may start after us; wait for it
     // instead of exiting.
@@ -582,6 +625,32 @@ mod tests {
     }
 
     #[test]
+    fn settings_item_only_when_gui_installed() {
+        let running = View::Running {
+            status: Box::new(sample_status()),
+            profiles: sample_profiles(),
+        };
+        for view in [running, View::Unavailable("down".into())] {
+            let mut tray = TdpTray {
+                socket: PathBuf::new(),
+                view,
+                error: None,
+                error_at: None,
+                action_seq: Arc::new(AtomicU64::new(0)),
+                gui: None,
+            };
+            assert!(!labels(&tray).contains(&"Settings".to_string()));
+            tray.gui = Some("/usr/bin/tdp-gui".into());
+            let l = labels(&tray);
+            let at = l
+                .iter()
+                .position(|x| x == "Settings")
+                .expect("Settings item");
+            assert_eq!(l[at + 1], "Quit");
+        }
+    }
+
+    #[test]
     fn summary_lines() {
         let v = View::Running {
             status: Box::new(sample_status()),
@@ -654,6 +723,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
 
         let menu = ksni::Tray::menu(&tray);
@@ -716,6 +786,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
 
         const { assert!(<TdpTray as ksni::Tray>::MENU_ON_ACTIVATE) };
@@ -772,6 +843,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
         let manual_groups: Vec<_> = ksni::Tray::menu(&manual_tray)
             .into_iter()
@@ -834,6 +906,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
 
         // 1) Auto -> Manual (pins currently active profile "silent").
@@ -882,6 +955,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
 
@@ -912,6 +986,7 @@ mod tests {
             error: Some("unknown profile 'eco'".into()),
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
         let labels = labels(&tray);
@@ -942,6 +1017,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::clone(&action_seq),
+            gui: None,
         };
         let silent_view = View::Running {
             status: Box::new(sample_status()),
@@ -967,6 +1043,7 @@ mod tests {
             error: Some("boom".into()),
             error_at: Some(t0),
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
         let view = tray.view.clone();
         tray.apply_poll(0, view.clone(), t0 + Duration::from_secs(5));
@@ -1027,6 +1104,7 @@ mod tests {
             error: Some("old error".into()),
             error_at: Some(Instant::now()),
             action_seq: Arc::new(AtomicU64::new(0)),
+            gui: None,
         };
 
         tray.send(&Request::Set {
