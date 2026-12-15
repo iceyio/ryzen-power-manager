@@ -44,7 +44,9 @@ for f in /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desk
   /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png; do
   [[ -f $f ]] || fail "$f missing"
 done
-tdpctl check-config "$CONFIG" || fail "installed config is invalid"
+# CI runners have server CPUs, which tdpd refuses unless forced.
+sed 's/^force = false/force = true/' "$CONFIG" >"$work/forced.toml"
+tdpctl check-config "$work/forced.toml" || fail "installed config is invalid"
 
 # A second install keeps an edited config and leaves the new default beside it.
 echo "# edited" >>"$CONFIG"

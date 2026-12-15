@@ -123,7 +123,8 @@ install_tarball() {
   [[ -x $dir/bin/tdpd ]] || die "$tarball is not a ryzen-tdp-manager release tarball."
   say "Installing to $PREFIX"
   sudo install -Dm755 "$dir"/bin/{tdpd,tdpctl,tdp-tray} -t "$PREFIX/bin/"
-  sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdpd.service" | sudo tee /etc/systemd/system/tdpd.service >/dev/null
+  sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdpd.service" >"$work/tdpd.service"
+  sudo install -Dm644 "$work/tdpd.service" /etc/systemd/system/tdpd.service
   sudo install -Dm644 "$dir/tdp.sysusers" /etc/sysusers.d/ryzen-tdp-manager.conf
   sudo install -Dm644 "$dir/tdp-tray.desktop" /etc/xdg/autostart/tdp-tray.desktop
   sudo install -Dm644 "$dir/ryzen-tdp-manager.png" "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
