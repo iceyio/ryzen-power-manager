@@ -1,0 +1,310 @@
+//! The checks behind the GUI's Repair dialog and `tdpctl repair`.
+//!
+//! [`evaluate`] is pure: callers gather [`Facts`] (as the user in the GUI,
+//! as root in tdpctl) and get one state per check.
+
+use crate::config::Config;
+use crate::cpu::CpuClass;
+use crate::envelope::Envelope;
+use crate::validate::validate_for_cpu;
+use std::path::{Path, PathBuf};
+
+/// The group whose members may use tdpd's socket.
+pub const TDP_GROUP: &str = "tdp";
+
+/// In display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    CpuSupported,
+    ConfigLoads,
+    ServiceRunning,
+    ServiceEnabled,
+    InTdpGroup,
+    RyzenadjInstalled,
+    PowerTable,
+}
+
+impl Check {
+    /// Whether `tdpctl repair` can fix it.
+    pub fn fixable(self) -> bool {
+        matches!(
+            self,
+            Self::ConfigLoads | Self::ServiceRunning | Self::ServiceEnabled | Self::InTdpGroup
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Ok,
+    Problem,
+    /// Cannot be checked until another problem is fixed.
+    Skipped,
+    /// In the group, but this login session started before that.
+    NeedsRelogin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    Member,
+    NeedsRelogin,
+    NotMember,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per check")]
+pub struct Facts {
+    pub cpu_supported: bool,
+    pub config_ok: bool,
+    pub service_active: bool,
+    pub service_enabled: bool,
+    pub membership: Membership,
+    pub ryzenadj_found: bool,
+    /// `None`: the service is down. `Some(None)`: ryzenadj read the power
+    /// table. `Some(Some(e))`: it could not.
+    pub info_error: Option<Option<String>>,
+}
+
+pub fn evaluate(f: &Facts) -> Vec<(Check, State)> {
+    let ok = |good: bool| if good { State::Ok } else { State::Problem };
+    vec![
+        (Check::CpuSupported, ok(f.cpu_supported)),
+        (
+            Check::ConfigLoads,
+            if f.cpu_supported {
+                ok(f.config_ok)
+            } else {
+                State::Skipped
+            },
+        ),
+        (Check::ServiceRunning, ok(f.service_active)),
+        (Check::ServiceEnabled, ok(f.service_enabled)),
+        (
+            Check::InTdpGroup,
+            match f.membership {
+                Membership::Member => State::Ok,
+                Membership::NeedsRelogin => State::NeedsRelogin,
+                Membership::NotMember => State::Problem,
+            },
+        ),
+        (Check::RyzenadjInstalled, ok(f.ryzenadj_found)),
+        (
+            Check::PowerTable,
+            match &f.info_error {
+                Some(e) if f.ryzenadj_found => ok(e.is_none()),
+                _ => State::Skipped,
+            },
+        ),
+    ]
+}
+
+/// The problems `tdpctl repair` can fix, in check order.
+pub fn problems(results: &[(Check, State)]) -> Vec<Check> {
+    results
+        .iter()
+        .filter(|(c, s)| *s == State::Problem && c.fixable())
+        .map(|(c, _)| *c)
+        .collect()
+}
+
+/// A built-in envelope exists for the class, or the config forces one.
+pub fn cpu_supported(class: CpuClass, cfg: Option<&Config>) -> bool {
+    Envelope::for_class(class).is_some() || cfg.is_some_and(|c| c.advanced.force)
+}
+
+/// The config at `path` loads and validates the way tdpd needs at startup.
+pub fn config_ok(path: &Path, class: CpuClass) -> bool {
+    Config::load(path).is_ok_and(|c| validate_for_cpu(&c, class).is_ok())
+}
+
+/// The `/etc/group` line for `group`, split into its fields.
+fn group_line<'a>(etc_group: &'a str, group: &str) -> Option<Vec<&'a str>> {
+    etc_group
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.len() >= 4 && f[0] == group)
+}
+
+pub fn group_members(etc_group: &str, group: &str) -> Vec<String> {
+    group_line(etc_group, group).map_or_else(Vec::new, |f| {
+        f[3].split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .collect()
+    })
+}
+
+pub fn group_gid(etc_group: &str, group: &str) -> Option<u32> {
+    group_line(etc_group, group)?[2].parse().ok()
+}
+
+/// The supplementary groups on the `Groups:` line of `/proc/self/status`.
+pub fn session_gids(proc_status: &str) -> Vec<u32> {
+    proc_status
+        .lines()
+        .find_map(|l| l.strip_prefix("Groups:"))
+        .map_or_else(Vec::new, |g| {
+            g.split_whitespace()
+                .filter_map(|n| n.parse().ok())
+                .collect()
+        })
+}
+
+pub fn membership(etc_group: &str, user: &str, session: &[u32]) -> Membership {
+    if !group_members(etc_group, TDP_GROUP)
+        .iter()
+        .any(|m| m == user)
+    {
+        return Membership::NotMember;
+    }
+    match group_gid(etc_group, TDP_GROUP) {
+        Some(gid) if session.contains(&gid) => Membership::Member,
+        _ => Membership::NeedsRelogin,
+    }
+}
+
+/// Finds `name` in the `PATH` value, then in `/usr/local/bin` and `/usr/bin`
+/// (systemd gives tdpd both, even when the caller's `PATH` lacks them).
+pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
+    path_var
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .chain(["/usr/local/bin", "/usr/bin"])
+        .map(|d| Path::new(d).join(name))
+        .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, DEFAULT_CONFIG_TOML};
+    use crate::cpu::CpuClass;
+
+    fn good() -> Facts {
+        Facts {
+            cpu_supported: true,
+            config_ok: true,
+            service_active: true,
+            service_enabled: true,
+            membership: Membership::Member,
+            ryzenadj_found: true,
+            info_error: Some(None),
+        }
+    }
+
+    fn state(r: &[(Check, State)], c: Check) -> State {
+        r.iter().find(|(k, _)| *k == c).unwrap().1.clone()
+    }
+
+    #[test]
+    fn all_good() {
+        let r = evaluate(&good());
+        assert_eq!(r.len(), 7);
+        assert!(r.iter().all(|(_, s)| *s == State::Ok), "{r:?}");
+        assert_eq!(problems(&r), []);
+    }
+
+    #[test]
+    fn unsupported_cpu_skips_config() {
+        let r = evaluate(&Facts {
+            cpu_supported: false,
+            config_ok: false,
+            ..good()
+        });
+        assert_eq!(state(&r, Check::CpuSupported), State::Problem);
+        assert_eq!(state(&r, Check::ConfigLoads), State::Skipped);
+        assert!(!problems(&r).contains(&Check::ConfigLoads));
+    }
+
+    #[test]
+    fn power_table_skipped_when_service_down() {
+        let r = evaluate(&Facts {
+            info_error: None,
+            ..good()
+        });
+        assert_eq!(state(&r, Check::PowerTable), State::Skipped);
+        let r = evaluate(&Facts {
+            ryzenadj_found: false,
+            info_error: Some(Some("spawn failed".into())),
+            ..good()
+        });
+        assert_eq!(state(&r, Check::PowerTable), State::Skipped);
+        assert_eq!(state(&r, Check::RyzenadjInstalled), State::Problem);
+    }
+
+    #[test]
+    fn power_table_problem() {
+        let r = evaluate(&Facts {
+            info_error: Some(Some("needs ryzen_smu".into())),
+            ..good()
+        });
+        assert_eq!(state(&r, Check::PowerTable), State::Problem);
+        assert_eq!(problems(&r), [], "not fixable");
+    }
+
+    #[test]
+    fn fix_count() {
+        let r = evaluate(&Facts {
+            service_active: false,
+            membership: Membership::NotMember,
+            ..good()
+        });
+        assert_eq!(problems(&r), [Check::ServiceRunning, Check::InTdpGroup]);
+        let r = evaluate(&Facts {
+            membership: Membership::NeedsRelogin,
+            ..good()
+        });
+        assert_eq!(state(&r, Check::InTdpGroup), State::NeedsRelogin);
+        assert_eq!(problems(&r), []);
+    }
+
+    #[test]
+    fn membership_rules() {
+        let g = "wheel:x:998:isaiah\ntdp:x:964:isaiah,bob\n";
+        assert_eq!(membership(g, "isaiah", &[998, 964]), Membership::Member);
+        assert_eq!(membership(g, "isaiah", &[998]), Membership::NeedsRelogin);
+        assert_eq!(membership(g, "carol", &[964]), Membership::NotMember);
+        assert_eq!(group_members(g, "tdp"), ["isaiah", "bob"]);
+        assert_eq!(group_gid(g, "tdp"), Some(964));
+        assert_eq!(group_members("tdp:x:964:\n", "tdp"), Vec::<String>::new());
+        assert_eq!(session_gids("Name:\tx\nGroups:\t998 964 \n"), [998, 964]);
+    }
+
+    #[test]
+    fn cpu_supported_with_force() {
+        assert!(cpu_supported(CpuClass::U, None));
+        assert!(!cpu_supported(CpuClass::Unknown, None));
+        let forced =
+            Config::parse(&DEFAULT_CONFIG_TOML.replace("force = false", "force = true")).unwrap();
+        assert!(cpu_supported(CpuClass::Unknown, Some(&forced)));
+    }
+
+    #[test]
+    fn finds_program_in_path() {
+        let dir = std::env::temp_dir().join(format!("tdp-core-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ryzenadj"), "").unwrap();
+        let path = format!("/nonexistent:{}", dir.display());
+        assert_eq!(find_in_path("ryzenadj", &path), Some(dir.join("ryzenadj")));
+        assert_eq!(find_in_path("no-such-program-xyz", &path), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn config_ok_matches_tdpd() {
+        let dir = std::env::temp_dir().join(format!("tdp-core-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, DEFAULT_CONFIG_TOML).unwrap();
+        assert!(config_ok(&p, CpuClass::U));
+        assert!(
+            !config_ok(&p, CpuClass::Unknown),
+            "unsupported without force"
+        );
+        std::fs::write(&p, "not toml").unwrap();
+        assert!(!config_ok(&p, CpuClass::U));
+        assert!(!config_ok(&dir.join("missing.toml"), CpuClass::U));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
