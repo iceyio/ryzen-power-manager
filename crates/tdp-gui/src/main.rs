@@ -3,6 +3,9 @@
 #[allow(dead_code)] // used from Task 10 (app.rs) on
 mod prefs;
 
+#[allow(dead_code)] // used from Task 10 (app.rs) on
+mod edit;
+
 #[derive(Debug, Clone)]
 enum Message {}
 
