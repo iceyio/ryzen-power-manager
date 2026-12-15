@@ -17,6 +17,8 @@ use tdp_core::ipc::{Request, Response, Status, call};
 use tdp_core::mode::Mode;
 use tdp_core::validate::validate_for_cpu;
 
+pub const PINNED_MESSAGE: &str = "Used as the profile in manual mode";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Status,
@@ -109,6 +111,29 @@ pub fn mode_request(m: &Message, status: &Status) -> Option<Request> {
             profile: status.active_profile.clone(),
         }),
         Message::PickManual(p) => Some(Request::Set { profile: p.clone() }),
+        _ => None,
+    }
+}
+
+/// The rename field's widget id, so it can take focus.
+pub const RENAME_ID: &str = "rename";
+
+/// Esc cancels a rename. The focused text field captures Esc, so this looks
+/// at captured events too.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "event::listen_with fixes the signature"
+)]
+fn escape_cancels(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::RenameCancel),
         _ => None,
     }
 }
@@ -232,6 +257,15 @@ impl App {
         self.is_dirty() && self.loaded.as_ref().is_ok_and(|l| !is_generated(&l.text))
     }
 
+    /// Why `name` can't be deleted while the daemon has it pinned. Deleting
+    /// it would make the daemon quietly switch to auto mode.
+    pub fn pinned_message(&self, name: &str) -> Option<&'static str> {
+        self.status
+            .as_ref()
+            .is_ok_and(|s| s.mode == Mode::Manual && s.active_profile == name)
+            .then_some(PINNED_MESSAGE)
+    }
+
     pub fn active_profile(&self) -> Option<&Profile> {
         let s = self.status.as_ref().ok()?;
         self.loaded
@@ -284,13 +318,7 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
         ];
         if self.renaming.is_some() {
-            subs.push(keyboard::listen().filter_map(|e| match e {
-                keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                    ..
-                } => Some(Message::RenameCancel),
-                _ => None,
-            }));
+            subs.push(iced::event::listen_with(escape_cancels));
         }
         // ryzenadj --info runs as root in the daemon; only ask while visible.
         if self.tab == Tab::Status {
@@ -408,7 +436,6 @@ impl App {
                     self.selected = name;
                 }
             }
-            Message::StartRename(name) => self.renaming = Some((name.clone(), name)),
             Message::RenameText(t) => {
                 if let Some((_, text)) = &mut self.renaming {
                     *text = t;
@@ -417,6 +444,10 @@ impl App {
             Message::RenameCommit => self.rename_commit(),
             Message::RenameCancel => self.renaming = None,
             Message::Delete(name) => {
+                if let Some(m) = self.pinned_message(&name) {
+                    self.notice = Some(m.into());
+                    return;
+                }
                 if self.edit(|c| edit::delete(c, &name)).is_some() && self.selected == name {
                     self.selected = self.config().map(first_profile).unwrap_or_default();
                 }
@@ -442,7 +473,17 @@ impl App {
 
     pub fn update(&mut self, m: Message) -> Task<Message> {
         match m {
-            Message::Tab(t) => self.tab = t,
+            Message::StartRename(name) => {
+                self.renaming = Some((name.clone(), name));
+                return iced::widget::operation::focus(RENAME_ID);
+            }
+            Message::Tab(t) => {
+                self.tab = t;
+                // Power is only read on Status; read it now, not in 5 s.
+                if t == Tab::Status {
+                    return Task::done(Message::InfoTick);
+                }
+            }
             Message::TempTick => {
                 if let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c) {
                     self.temp.push(Instant::now(), t);
@@ -466,7 +507,6 @@ impl App {
             }
             m @ (Message::Select(_)
             | Message::New
-            | Message::StartRename(_)
             | Message::RenameText(_)
             | Message::RenameCommit
             | Message::RenameCancel
@@ -638,6 +678,52 @@ mod tests {
             after_save(&SaveOutcome::Cancelled, Some("gaming".into())),
             None
         );
+    }
+
+    #[test]
+    fn pinned_profile_cannot_be_deleted() {
+        let mut a = app();
+        send(&mut a, Message::New);
+        send(
+            &mut a,
+            Message::Status(Ok(sample_status(Mode::Manual, "custom-1"))),
+        );
+        assert_eq!(a.pinned_message("custom-1"), Some(PINNED_MESSAGE));
+        send(&mut a, Message::Delete("custom-1".into()));
+        assert!(a.config().unwrap().profiles.contains_key("custom-1"));
+        assert_eq!(a.notice.as_deref(), Some(PINNED_MESSAGE));
+        send(
+            &mut a,
+            Message::Status(Ok(sample_status(Mode::Auto, "custom-1"))),
+        );
+        send(&mut a, Message::Delete("custom-1".into()));
+        assert!(!a.config().unwrap().profiles.contains_key("custom-1"));
+    }
+
+    #[test]
+    fn escape_cancels_rename_even_when_the_field_has_it() {
+        use iced::keyboard::{Event as Key, Location, Modifiers, key};
+        let press = |k: keyboard::Key| {
+            iced::Event::Keyboard(Key::KeyPressed {
+                key: k.clone(),
+                modified_key: k,
+                physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let esc = press(keyboard::Key::Named(key::Named::Escape));
+        let id = window::Id::unique();
+        for status in [iced::event::Status::Captured, iced::event::Status::Ignored] {
+            assert!(matches!(
+                escape_cancels(esc.clone(), status, id),
+                Some(Message::RenameCancel)
+            ));
+        }
+        let a = press(keyboard::Key::Character("a".into()));
+        assert!(escape_cancels(a, iced::event::Status::Ignored, id).is_none());
     }
 
     #[test]

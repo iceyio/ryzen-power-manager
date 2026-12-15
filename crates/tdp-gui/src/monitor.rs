@@ -11,6 +11,9 @@ pub const HWMON_ROOT: &str = "/sys/class/hwmon";
 pub const TEMP_SAMPLES: usize = 300;
 /// 5 minutes of power usage at one sample every 5 seconds.
 pub const POWER_SAMPLES: usize = 60;
+/// Older readings show as "–" instead of looking live (power is read every
+/// 5 s, so this allows two missed reads).
+pub const MAX_AGE: Duration = Duration::from_secs(12);
 /// How far back the graphs reach.
 pub const WINDOW: Duration = Duration::from_secs(300);
 
@@ -68,8 +71,15 @@ impl History {
         self.samples.push_back((at, v));
     }
 
+    #[cfg(test)]
     pub fn latest(&self) -> Option<f32> {
         self.samples.back().map(|(_, v)| *v)
+    }
+
+    /// The newest value, unless it is older than [`MAX_AGE`].
+    pub fn fresh(&self, now: Instant) -> Option<f32> {
+        let (at, v) = self.samples.back()?;
+        (now.saturating_duration_since(*at) <= MAX_AGE).then_some(*v)
     }
 
     /// `(seconds ago, value)` for the samples within [`WINDOW`] of `now`.
@@ -137,6 +147,16 @@ mod tests {
             (power_from_info(&info), temp_from_info(&info)),
             (Some(4.5), Some(61.0))
         );
+    }
+
+    #[test]
+    fn stale_latest_is_hidden() {
+        let t0 = Instant::now();
+        let mut h = History::new(3);
+        assert_eq!(h.fresh(t0), None);
+        h.push(t0, 4.5);
+        assert_eq!(h.fresh(t0 + Duration::from_secs(5)), Some(4.5));
+        assert_eq!(h.fresh(t0 + MAX_AGE + Duration::from_secs(1)), None);
     }
 
     #[test]

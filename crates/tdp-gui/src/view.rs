@@ -265,7 +265,7 @@ fn readings(app: &App) -> Element<'_, Message> {
     let mut parts: Vec<Element<'_, Message>> = Vec::new();
     let fast_max = app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w);
     let power_max = axis_max(fast_max, 5);
-    let power_now = st.and(app.power.latest());
+    let power_now = st.and(app.power.fresh(Instant::now()));
     let gauge = |label, g: Gauge| {
         card(column![title(label), canvas(g).width(Length::Fill).height(190)].spacing(4))
             .width(Length::Fill)
@@ -275,7 +275,7 @@ fn readings(app: &App) -> Element<'_, Message> {
             gauge(
                 "Temperature",
                 Gauge {
-                    value: app.temp.latest(),
+                    value: app.temp.fresh(Instant::now()),
                     max: 100.0,
                     unit: "°C",
                     decimals: 0,
@@ -372,6 +372,7 @@ fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, 
         && old == name
     {
         return text_input("", value)
+            .id(crate::app::RENAME_ID)
             .on_input(Message::RenameText)
             .on_submit(Message::RenameCommit)
             .padding([6, 10])
@@ -383,12 +384,15 @@ fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, 
     if !edit::is_builtin(name) {
         let icon_button = |i| button(icon(i, 15.0)).padding(5).style(button::text);
         content = content.push(icon_button(Icon::Pen).on_press(Message::StartRename(name.into())));
-        let roles = edit::roles(cfg, name);
-        content = content.push(match roles.first() {
+        let blocked = edit::roles(cfg, name)
+            .first()
+            .map(|r| edit::role_message(*r))
+            .or_else(|| app.pinned_message(name));
+        content = content.push(match blocked {
             None => Element::from(icon_button(Icon::Trash).on_press(Message::Delete(name.into()))),
-            Some(r) => tooltip(
+            Some(why) => tooltip(
                 icon_button(Icon::Trash),
-                container(text(edit::role_message(*r)))
+                container(text(why))
                     .padding(6)
                     .style(container::rounded_box),
                 tooltip::Position::Top,
