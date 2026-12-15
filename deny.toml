@@ -16,6 +16,11 @@ allow = [
     "Zlib",
     "0BSD",
     "Unicode-3.0",
+    # From iced's dependency tree.
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
 ]
 
 [licenses.private]

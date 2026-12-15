@@ -69,7 +69,16 @@ jobs:
       # Keep in step with rust-version in Cargo.toml.
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --workspace --all-targets
+      - run: cargo check --locked --workspace --all-targets --exclude tdp-gui
+
+  # tdp-gui has its own rust-version (iced 0.14 needs 1.88).
+  msrv-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p tdp-gui --all-targets
 
   deny:
     runs-on: ubuntu-latest

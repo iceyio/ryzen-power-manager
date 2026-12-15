@@ -1,0 +1,22 @@
+[package]
+name = "tdp-gui"
+description = "ryzen-tdp-manager settings window"
+version.workspace = true
+edition.workspace = true
+# iced 0.14 needs 1.88; the rest of the workspace stays at 1.85.
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tdp-core.workspace = true
+iced.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

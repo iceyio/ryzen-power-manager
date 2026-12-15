@@ -10,7 +10,8 @@ target=x86_64-unknown-linux-musl
 name=ryzen-tdp-manager-x86_64-linux
 
 cd "$root"
-cargo build --release --locked --target "$target"
+# tdp-gui needs glibc (graphics libraries), so it is not in this static tarball.
+cargo build --release --locked --target "$target" -p tdpd -p tdpctl -p tdp-tray
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
