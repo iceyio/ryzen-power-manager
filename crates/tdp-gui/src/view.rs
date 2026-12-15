@@ -119,7 +119,7 @@ where
 /// Looks like a pick list that cannot be opened.
 fn disabled_pick(label: String) -> Element<'static, Message> {
     container(
-        row![text(label).style(muted), icon_muted(Icon::Chevron, 12.0)]
+        row![text(label).style(muted), icon_muted(Icon::Caret, 12.0)]
             .spacing(16)
             .align_y(Alignment::Center),
     )

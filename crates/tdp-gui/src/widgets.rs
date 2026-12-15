@@ -329,7 +329,8 @@ pub enum Icon {
     Pen,
     Trash,
     Plus,
-    Chevron,
+    /// The filled down arrow of a dropdown.
+    Caret,
 }
 
 impl Icon {
@@ -337,7 +338,7 @@ impl Icon {
     fn lines(self) -> &'static [&'static [(f32, f32)]] {
         match self {
             Icon::Plus => &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]],
-            Icon::Chevron => &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]],
+            Icon::Caret => &[&[(6.0, 9.0), (18.0, 9.0), (12.0, 16.0), (6.0, 9.0)]],
             Icon::Pen => &[
                 &[
                     (4.0, 20.0),
@@ -384,17 +385,22 @@ impl<Message> canvas::Program<Message> for IconProgram {
                 }
             }
         });
+        let color = if self.1 {
+            secondary_text(theme)
+        } else {
+            theme.palette().text
+        };
+        if self.0 == Icon::Caret {
+            frame.fill(&path, color);
+            return vec![frame.into_geometry()];
+        }
         frame.stroke(
             &path,
             Stroke {
                 width: 2.0 * s,
                 line_cap: LineCap::Round,
                 line_join: LineJoin::Round,
-                ..Stroke::default().with_color(if self.1 {
-                    secondary_text(theme)
-                } else {
-                    theme.palette().text
-                })
+                ..Stroke::default().with_color(color)
             },
         );
         vec![frame.into_geometry()]
