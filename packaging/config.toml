@@ -14,6 +14,11 @@ reapply_interval_secs = 60
 # Profiles used in auto mode.
 ac_profile = "balanced"
 battery_profile = "silent"
+# Optional: on battery at or below this charge (percent, 1-95), auto mode uses
+# low_battery_profile instead of battery_profile. It switches back once the
+# charge is 5 points above the limit or AC is plugged in. Set both or neither.
+# low_battery_percent = 20
+# low_battery_profile = "silent"
 # "auto" follows AC/battery. "manual" pins ac_profile until `tdpctl set` or
 # `tdpctl auto` is used. Only applies when no saved state exists yet.
 default_mode = "auto"

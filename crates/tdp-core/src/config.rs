@@ -40,6 +40,12 @@ pub struct DaemonConfig {
     pub battery_profile: String,
     #[serde(default)]
     pub default_mode: Mode,
+    /// At or below this battery charge (percent), auto mode on battery uses
+    /// `low_battery_profile`. Set both or neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_battery_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_battery_profile: Option<String>,
 }
 
 fn default_reapply_interval() -> u64 {
@@ -114,6 +120,8 @@ mod tests {
     fn round_trips_through_toml() {
         let mut c = Config::builtin();
         c.envelope.stapm_max_w = Some(28);
+        c.daemon.low_battery_percent = Some(20);
+        c.daemon.low_battery_profile = Some("silent".into());
         c.profiles.get_mut("turbo").unwrap().vrm_current_a = Some(60);
         let again = Config::parse(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(again, c);

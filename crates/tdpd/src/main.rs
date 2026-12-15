@@ -82,7 +82,8 @@ fn run(args: Args) -> anyhow::Result<()> {
     log::info!("listening on {}", args.socket.display());
 
     let ac = || power::ac_online(&args.power_supply_dir);
-    daemon.start(Instant::now(), ac(), resume::suspended_time());
+    let battery = || power::battery_percent(&args.power_supply_dir);
+    daemon.start(Instant::now(), ac(), battery(), resume::suspended_time());
     let mut next_tick = Instant::now() + TICK;
     loop {
         match jobs.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
@@ -93,7 +94,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("socket thread stopped"),
         }
         if Instant::now() >= next_tick {
-            daemon.tick(Instant::now(), ac(), resume::suspended_time());
+            daemon.tick(Instant::now(), ac(), battery(), resume::suspended_time());
             next_tick = Instant::now() + TICK;
         }
     }

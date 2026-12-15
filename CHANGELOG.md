@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tdpd`: optional `low_battery_percent` and `low_battery_profile` in
+  `[daemon]`. In auto mode on battery, the daemon switches to the low-battery
+  profile at or below that charge and back once it is 5 points higher or AC
+  returns.
+
 ### Changed
 
 - `tdp-tray`: replaced the per-profile tray icons with a single app icon

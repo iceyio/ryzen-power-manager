@@ -9,7 +9,7 @@ use tdp_core::backend::Backend;
 use tdp_core::config::Config;
 use tdp_core::cpu::Cpu;
 use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
-use tdp_core::mode::ModeState;
+use tdp_core::mode::{LOW_BATTERY_HYSTERESIS, ModeState};
 use tdp_core::resume::ResumeDetector;
 use tdp_core::ryzenadj::{Info, build_args};
 use tdp_core::validate::validate_for_cpu;
@@ -36,6 +36,8 @@ pub struct Daemon {
     backend: Box<dyn Backend>,
     dry_run: bool,
     on_ac: Option<bool>,
+    /// Auto mode on battery is below `low_battery_percent` (with hysteresis).
+    low_battery: bool,
     resume: ResumeDetector,
     last_apply: Option<ApplyRecord>,
     last_apply_at: Option<Instant>,
@@ -68,6 +70,7 @@ impl Daemon {
             backend,
             dry_run,
             on_ac: None,
+            low_battery: false,
             resume: ResumeDetector::new(RESUME_THRESHOLD),
             last_apply: None,
             last_apply_at: None,
@@ -78,18 +81,34 @@ impl Daemon {
     }
 
     /// Records the first observations and applies the starting profile.
-    pub fn start(&mut self, now: Instant, on_ac: Option<bool>, suspended: Duration) {
+    pub fn start(
+        &mut self,
+        now: Instant,
+        on_ac: Option<bool>,
+        battery: Option<u8>,
+        suspended: Duration,
+    ) {
         self.on_ac = on_ac;
+        self.low_battery = self.is_low_battery(battery);
         self.resume.observe(suspended);
         self.apply("startup", now);
     }
 
     /// One event-loop tick: reapply on resume (and again shortly after), AC
-    /// change or interval.
-    pub fn tick(&mut self, now: Instant, on_ac: Option<bool>, suspended: Duration) {
+    /// change, low-battery change or interval.
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        on_ac: Option<bool>,
+        battery: Option<u8>,
+        suspended: Duration,
+    ) {
         let resumed = self.resume.observe(suspended);
         let ac_changed = on_ac != self.on_ac;
         self.on_ac = on_ac;
+        let low = self.is_low_battery(battery);
+        let low_changed = low != self.low_battery;
+        self.low_battery = low;
         let interval = Duration::from_secs(self.cfg.daemon.reapply_interval_secs);
         let due = self
             .last_apply_at
@@ -105,6 +124,8 @@ impl Daemon {
             "resume"
         } else if ac_changed {
             "ac change"
+        } else if low_changed {
+            if low { "low battery" } else { "battery level" }
         } else if followup_due {
             self.resume_followup_at = None;
             "resume follow-up"
@@ -175,7 +196,25 @@ impl Daemon {
     }
 
     fn target(&self) -> &str {
-        self.state.target(&self.cfg.daemon, self.on_ac)
+        self.state
+            .target(&self.cfg.daemon, self.on_ac, self.low_battery)
+    }
+
+    /// Whether the low-battery profile applies, given the battery charge.
+    /// An unreadable charge keeps the current answer.
+    fn is_low_battery(&self, battery: Option<u8>) -> bool {
+        let Some(limit) = self.cfg.daemon.low_battery_percent else {
+            return false;
+        };
+        if self.on_ac != Some(false) {
+            return false;
+        }
+        let limit = if self.low_battery {
+            limit + LOW_BATTERY_HYSTERESIS
+        } else {
+            limit
+        };
+        battery.map_or(self.low_battery, |pct| pct <= limit)
     }
 
     fn too_soon(&self, now: Instant) -> bool {
@@ -376,7 +415,7 @@ mod tests {
     fn startup_applies_power_source_profile() {
         let env = Env::new("startup");
         let mut d = env.daemon().unwrap();
-        d.start(Instant::now(), Some(false), S0);
+        d.start(Instant::now(), Some(false), None, S0);
         assert_eq!(env.mock.take(), [SILENT]);
         let s = status(d.handle(Request::Status { info: true }, Instant::now()));
         assert_eq!(s.active_profile, "silent");
@@ -389,18 +428,19 @@ mod tests {
         let env = Env::new("events");
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         env.mock.take();
 
-        d.tick(t0 + Duration::from_secs(2), Some(true), S0);
+        d.tick(t0 + Duration::from_secs(2), Some(true), None, S0);
         assert!(env.mock.take().is_empty(), "nothing changed");
 
-        d.tick(t0 + Duration::from_secs(4), Some(false), S0);
+        d.tick(t0 + Duration::from_secs(4), Some(false), None, S0);
         assert_eq!(env.mock.take(), [SILENT], "unplugged");
 
         d.tick(
             t0 + Duration::from_secs(6),
             Some(false),
+            None,
             Duration::from_secs(300),
         );
         assert_eq!(env.mock.take(), [SILENT], "resumed");
@@ -413,15 +453,72 @@ mod tests {
             )
         };
         let (t, ac, sus) = at(16);
-        d.tick(t, ac, sus);
+        d.tick(t, ac, None, sus);
         assert_eq!(env.mock.take(), [SILENT], "resume follow-up");
 
         let (t, ac, sus) = at(70);
-        d.tick(t, ac, sus);
+        d.tick(t, ac, None, sus);
         assert!(env.mock.take().is_empty(), "54 s since last apply");
         let (t, ac, sus) = at(76);
-        d.tick(t, ac, sus);
+        d.tick(t, ac, None, sus);
         assert_eq!(env.mock.take(), [SILENT], "periodic");
+    }
+
+    #[test]
+    fn low_battery_switches_profile_with_hysteresis() {
+        let env = Env::new("lowbat");
+        let mut d = env.daemon().unwrap();
+        d.cfg.daemon.battery_profile = "balanced".into();
+        d.cfg.daemon.low_battery_percent = Some(20);
+        d.cfg.daemon.low_battery_profile = Some("silent".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(false), Some(50), S0);
+        assert_eq!(env.mock.take(), [BALANCED]);
+
+        let step = |d: &mut Daemon, secs: u64, ac: bool, pct: Option<u8>| {
+            d.tick(t0 + Duration::from_secs(secs), Some(ac), pct, S0);
+            env.mock.take()
+        };
+        assert!(
+            step(&mut d, 2, false, Some(21)).is_empty(),
+            "above the limit"
+        );
+        assert_eq!(
+            step(&mut d, 4, false, Some(20)),
+            [SILENT],
+            "reached the limit"
+        );
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "low battery");
+        assert!(
+            step(&mut d, 6, false, Some(25)).is_empty(),
+            "within hysteresis"
+        );
+        assert!(
+            step(&mut d, 8, false, None).is_empty(),
+            "unreadable keeps state"
+        );
+        assert_eq!(
+            step(&mut d, 10, false, Some(26)),
+            [BALANCED],
+            "climbed past it"
+        );
+        assert_eq!(step(&mut d, 12, false, Some(19)), [SILENT]);
+        assert_eq!(step(&mut d, 14, true, Some(19)), [BALANCED], "plugged in");
+        assert_eq!(
+            step(&mut d, 16, false, Some(19)),
+            [SILENT],
+            "unplugged while low"
+        );
+
+        let set = Request::Set {
+            profile: "turbo".into(),
+        };
+        d.handle(set, t0 + Duration::from_secs(20));
+        assert_eq!(env.mock.take(), [TURBO]);
+        assert!(
+            step(&mut d, 22, false, Some(5)).is_empty(),
+            "manual ignores battery"
+        );
     }
 
     #[test]
@@ -429,12 +526,13 @@ mod tests {
         let env = Env::new("followup");
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         env.mock.take();
         let tick = |d: &mut Daemon, secs: u64, suspended: u64| {
             d.tick(
                 t0 + Duration::from_secs(secs),
                 Some(true),
+                None,
                 Duration::from_secs(suspended),
             );
             d.last_apply.as_ref().map(|a| a.reason.clone())
@@ -460,7 +558,7 @@ mod tests {
         let env = Env::new("info");
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
 
         let s = status(d.handle(Request::Status { info: false }, t0));
@@ -497,7 +595,7 @@ mod tests {
         let env = Env::new("manual");
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         let s = status(d.handle(
             Request::Set {
                 profile: "turbo".into(),
@@ -505,11 +603,11 @@ mod tests {
             t0 + Duration::from_secs(2),
         ));
         assert_eq!((s.mode, s.active_profile.as_str()), (Mode::Manual, "turbo"));
-        d.tick(t0 + Duration::from_secs(4), Some(false), S0);
+        d.tick(t0 + Duration::from_secs(4), Some(false), None, S0);
         assert_eq!(env.mock.take(), [BALANCED, TURBO, TURBO]);
 
         let mut d = env.daemon().unwrap();
-        d.start(t0, Some(false), S0);
+        d.start(t0, Some(false), None, S0);
         assert_eq!(env.mock.take(), [TURBO], "state.json restored");
 
         let s = status(d.handle(Request::Auto, t0 + Duration::from_secs(2)));
@@ -523,7 +621,7 @@ mod tests {
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         env.mock.take();
 
         let set = |profile: &str| Request::Set {
@@ -539,12 +637,12 @@ mod tests {
         d.handle(set("silent"), ms(3500));
         assert!(env.mock.take().is_empty(), "nothing applied within 2 s");
 
-        d.tick(ms(3900), Some(true), S0);
+        d.tick(ms(3900), Some(true), None, S0);
         assert!(env.mock.take().is_empty(), "tick still too soon");
-        d.tick(ms(4000), Some(true), S0);
+        d.tick(ms(4000), Some(true), None, S0);
         assert_eq!(env.mock.take(), [SILENT], "one deferred apply");
         assert!(!status(d.handle(Request::Status { info: false }, ms(4000))).apply_pending);
-        d.tick(ms(6000), Some(true), S0);
+        d.tick(ms(6000), Some(true), None, S0);
         assert!(env.mock.take().is_empty(), "nothing left pending");
     }
 
@@ -552,7 +650,7 @@ mod tests {
     fn rejects_unknown_profile_without_applying() {
         let env = Env::new("unknown");
         let mut d = env.daemon().unwrap();
-        d.start(Instant::now(), Some(true), S0);
+        d.start(Instant::now(), Some(true), None, S0);
         env.mock.take();
         let r = d.handle(
             Request::Set {
@@ -571,7 +669,7 @@ mod tests {
         let env = Env::new("reload");
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
-        d.start(t0, Some(true), S0);
+        d.start(t0, Some(true), None, S0);
         let t0 = t0 + Duration::from_secs(2);
         d.handle(
             Request::Set {
@@ -614,7 +712,7 @@ mod tests {
         let mut env = Env::new("fail");
         env.mock.fail = true;
         let mut d = env.daemon().unwrap();
-        d.start(Instant::now(), Some(true), S0);
+        d.start(Instant::now(), Some(true), None, S0);
         let s = status(d.handle(Request::Status { info: false }, Instant::now()));
         assert!(s.last_apply.unwrap().error.unwrap().contains("boom"));
     }
@@ -648,7 +746,7 @@ mod tests {
     fn list_marks_active_profile() {
         let env = Env::new("list");
         let mut d = env.daemon().unwrap();
-        d.start(Instant::now(), Some(true), S0);
+        d.start(Instant::now(), Some(true), None, S0);
         let Response::Profiles { profiles } = d.handle(Request::List, Instant::now()) else {
             panic!("expected profiles");
         };

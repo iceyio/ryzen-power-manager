@@ -3,6 +3,11 @@
 use crate::config::{Config, DaemonConfig};
 use serde::{Deserialize, Serialize};
 
+/// Once low, the battery must climb this many points above
+/// `low_battery_percent` before auto mode leaves `low_battery_profile`, so a
+/// reading that jitters around the limit does not flip profiles.
+pub const LOW_BATTERY_HYSTERESIS: u8 = 5;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -54,10 +59,19 @@ impl ModeState {
     }
 
     /// The profile to apply. Unknown AC state (no Mains supply) counts as AC.
-    pub fn target<'a>(&'a self, d: &'a DaemonConfig, on_ac: Option<bool>) -> &'a str {
+    /// `low_battery` only matters in auto mode on battery.
+    pub fn target<'a>(
+        &'a self,
+        d: &'a DaemonConfig,
+        on_ac: Option<bool>,
+        low_battery: bool,
+    ) -> &'a str {
         match (self.mode, &self.profile) {
             (Mode::Manual, Some(p)) => p,
-            _ if on_ac == Some(false) => &d.battery_profile,
+            _ if on_ac == Some(false) => match &d.low_battery_profile {
+                Some(p) if low_battery => p,
+                _ => &d.battery_profile,
+            },
             _ => &d.ac_profile,
         }
     }
@@ -85,19 +99,32 @@ mod tests {
     fn auto_follows_power_source() {
         let c = Config::builtin();
         let s = ModeState::auto();
-        assert_eq!(s.target(&c.daemon, Some(true)), "balanced");
-        assert_eq!(s.target(&c.daemon, Some(false)), "silent");
-        assert_eq!(s.target(&c.daemon, None), "balanced");
+        assert_eq!(s.target(&c.daemon, Some(true), false), "balanced");
+        assert_eq!(s.target(&c.daemon, Some(false), false), "silent");
+        assert_eq!(s.target(&c.daemon, None, false), "balanced");
+    }
+
+    #[test]
+    fn low_battery_applies_only_in_auto_on_battery() {
+        let mut c = Config::builtin();
+        let auto = ModeState::auto();
+        assert_eq!(auto.target(&c.daemon, Some(false), true), "silent", "unset");
+        c.daemon.low_battery_profile = Some("eco".into());
+        assert_eq!(auto.target(&c.daemon, Some(false), true), "eco");
+        assert_eq!(auto.target(&c.daemon, Some(false), false), "silent");
+        assert_eq!(auto.target(&c.daemon, Some(true), true), "balanced");
+        let pinned = ModeState::manual("turbo");
+        assert_eq!(pinned.target(&c.daemon, Some(false), true), "turbo");
     }
 
     #[test]
     fn manual_pins_until_auto() {
         let c = Config::builtin();
         let mut s = ModeState::manual("turbo");
-        assert_eq!(s.target(&c.daemon, Some(false)), "turbo");
-        assert_eq!(s.target(&c.daemon, Some(true)), "turbo");
+        assert_eq!(s.target(&c.daemon, Some(false), false), "turbo");
+        assert_eq!(s.target(&c.daemon, Some(true), false), "turbo");
         s = ModeState::auto();
-        assert_eq!(s.target(&c.daemon, Some(false)), "silent");
+        assert_eq!(s.target(&c.daemon, Some(false), false), "silent");
     }
 
     #[test]

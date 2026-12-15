@@ -1,4 +1,4 @@
-//! AC adapter detection from `/sys/class/power_supply`.
+//! AC adapter and battery state from `/sys/class/power_supply`.
 
 use std::path::Path;
 
@@ -14,11 +14,6 @@ pub const SYSFS_POWER_SUPPLY: &str = "/sys/class/power_supply";
 /// none is online. Without adapter entries, falls back to the system battery's
 /// `status` (`Discharging` means battery). `None` if neither tells.
 pub fn ac_online(root: &Path) -> Option<bool> {
-    let read = |p: &Path| {
-        std::fs::read_to_string(p)
-            .map(|s| s.trim().to_string())
-            .ok()
-    };
     let mut adapter_found = false;
     let mut battery_says = None;
     for entry in std::fs::read_dir(root).ok()?.flatten() {
@@ -48,6 +43,32 @@ pub fn ac_online(root: &Path) -> Option<bool> {
     } else {
         battery_says
     }
+}
+
+/// Charge of the system batteries in percent, averaged over all of them.
+/// `None` without a readable system battery.
+// shortcut: plain average ignores battery size, fine unless two unequal packs matter.
+pub fn battery_percent(root: &Path) -> Option<u8> {
+    let mut levels = Vec::new();
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        if read(&dir.join("scope")).as_deref() == Some("Device")
+            || read(&dir.join("type")).as_deref() != Some("Battery")
+        {
+            continue;
+        }
+        if let Some(pct) = read(&dir.join("capacity")).and_then(|s| s.parse::<u8>().ok()) {
+            levels.push(u32::from(pct.min(100)));
+        }
+    }
+    let count = u32::try_from(levels.len()).ok().filter(|n| *n > 0)?;
+    u8::try_from(levels.iter().sum::<u32>() / count).ok()
+}
+
+fn read(p: &Path) -> Option<String> {
+    std::fs::read_to_string(p)
+        .map(|s| s.trim().to_string())
+        .ok()
 }
 
 #[cfg(test)]
@@ -167,5 +188,33 @@ mod tests {
             fs::remove_dir_all(root).unwrap();
         }
         assert_eq!(ac_online(Path::new("/nonexistent/power")), None);
+    }
+
+    #[test]
+    fn reads_battery_percent() {
+        const BAT0: Supply = ("BAT0", &[("type", "Battery"), ("capacity", "40")]);
+        const BAT1: Supply = ("BAT1", &[("type", "Battery"), ("capacity", "60")]);
+        let cases: &[(&str, &[Supply], Option<u8>)] = &[
+            ("one", &[mains("0"), BAT0], Some(40)),
+            ("two", &[BAT0, BAT1], Some(50)),
+            (
+                "peripheral-ignored",
+                &[
+                    BAT0,
+                    (
+                        "hid-mouse-battery",
+                        &[("type", "Battery"), ("scope", "Device"), ("capacity", "5")],
+                    ),
+                ],
+                Some(40),
+            ),
+            ("no-capacity", &[BAT_DISCHARGING], None),
+            ("none", &[mains("1")], None),
+        ];
+        for (name, supplies, want) in cases {
+            let root = supply_root(&format!("pct-{name}"), supplies);
+            assert_eq!(battery_percent(&root), *want, "{name}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

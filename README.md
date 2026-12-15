@@ -91,6 +91,8 @@ reapply_interval_secs = 60   # minimum 30
 ac_profile = "balanced"
 battery_profile = "silent"
 default_mode = "auto"        # or "manual"; used only when no state is saved
+# low_battery_percent = 20   # optional, with low_battery_profile
+# low_battery_profile = "silent"
 
 [advanced]
 allow_soc_limits = false     # enables per-profile soc_* limits
@@ -114,6 +116,7 @@ temp_c = 90                  # temperature target (Tctl)
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `reapply_interval_secs`              | Periodic reapply interval (minimum 30 s).                                                                                      |
 | `ac_profile`, `battery_profile`      | Profiles used in `auto` mode; both must exist.                                                                                 |
+| `low_battery_percent`, `low_battery_profile` | Optional, set both or neither. In `auto` mode on battery, at or below this charge (1–95 %) the low-battery profile is used until the charge is 5 points higher or AC returns. |
 | `default_mode`                       | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                       |
 | `allow_soc_limits`                   | Enables per-profile `soc_*` rail limits; CPU core limits are never copied to the SoC rail.                                     |
 | `force`                              | Allows desktop or unrecognised CPUs using the U-class envelope unless overridden.                                              |

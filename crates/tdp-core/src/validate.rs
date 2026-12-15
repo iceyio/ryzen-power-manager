@@ -127,6 +127,31 @@ pub fn validate(cfg: &Config, env: &Envelope) -> Result<(), ValidationErrors> {
             );
         }
     }
+    match (d.low_battery_percent, &d.low_battery_profile) {
+        (None, None) => {}
+        (Some(pct), Some(name)) => {
+            let max = 100 - crate::mode::LOW_BATTERY_HYSTERESIS;
+            if !(1..=max).contains(&pct) {
+                e.push(
+                    "[daemon]",
+                    "low_battery_percent",
+                    format!("{pct} is outside 1..={max}"),
+                );
+            }
+            if !cfg.profiles.contains_key(name) {
+                e.push(
+                    "[daemon]",
+                    "low_battery_profile",
+                    format!("profile '{name}' is not defined"),
+                );
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => e.push(
+            "[daemon]",
+            "low_battery_percent",
+            "set both low_battery_percent and low_battery_profile, or neither".into(),
+        ),
+    }
     if cfg.profiles.is_empty() {
         e.push(
             "[profiles]",
@@ -391,6 +416,30 @@ mod tests {
             errs.iter()
                 .any(|e| e.field == "battery_profile" && e.message.contains("nope"))
         );
+    }
+
+    #[test]
+    fn checks_low_battery_settings() {
+        let mut c = Config::builtin();
+        c.daemon.low_battery_percent = Some(20);
+        c.daemon.low_battery_profile = Some("silent".into());
+        assert_eq!(errors(&c), []);
+
+        for (pct, profile, field) in [
+            (Some(0), Some("silent"), "low_battery_percent"),
+            (Some(96), Some("silent"), "low_battery_percent"),
+            (Some(20), Some("nope"), "low_battery_profile"),
+            (Some(20), None, "low_battery_percent"),
+            (None, Some("silent"), "low_battery_percent"),
+        ] {
+            c.daemon.low_battery_percent = pct;
+            c.daemon.low_battery_profile = profile.map(Into::into);
+            let errs = errors(&c);
+            assert!(
+                errs.iter().any(|e| e.field == field),
+                "{pct:?} {profile:?}: {errs:?}"
+            );
+        }
     }
 
     #[test]
