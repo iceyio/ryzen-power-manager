@@ -265,6 +265,13 @@ fn ask_daemon(req: Request, reply: fn(Result<Status, String>) -> Message) -> Tas
     Task::perform(off_thread(move || daemon(&req)), reply)
 }
 
+fn read_service_state() -> Task<Message> {
+    Task::perform(
+        off_thread(actions::read_service_state),
+        Message::ServiceState,
+    )
+}
+
 /// Best effort: without a browser handler there is nothing to report.
 fn open_source() {
     let _ = std::process::Command::new("xdg-open")
@@ -624,6 +631,8 @@ impl App {
         if !self.locked() {
             self.dialog = Some(d);
             self.dialog_notice = None;
+            // The dialog covers the window; typing must not reach a rename field.
+            self.renaming = None;
         }
     }
 
@@ -694,6 +703,12 @@ impl App {
     }
 
     fn action_done(&mut self, a: Action, o: &SaveOutcome) -> Task<Message> {
+        let task = self.action_result(a, o);
+        // Every action can change the service; show its state now.
+        Task::batch([task, read_service_state()])
+    }
+
+    fn action_result(&mut self, a: Action, o: &SaveOutcome) -> Task<Message> {
         self.busy = None;
         let msg = actions::action_message(o);
         let saved = *o == SaveOutcome::Saved;
@@ -717,18 +732,26 @@ impl App {
                 self.notice = Some(msg);
                 if a == Action::Redetect && saved {
                     let cpu = tdp_core::cpu::detect().ok();
-                    self.class = cpu.as_ref().map_or(CpuClass::Unknown, |c| c.class);
-                    if self.is_dirty() {
-                        // Keep unsaved edits; only the file and envelope refresh.
-                        self.loaded = load(&self.config_path, self.class);
-                    } else {
-                        self.reload();
-                    }
+                    self.redetected(cpu.as_ref());
                     self.refresh_about(cpu.as_ref());
                 }
             }
         }
         Task::none()
+    }
+
+    /// After a re-detect: the new CPU class and its envelope.
+    fn redetected(&mut self, cpu: Option<&tdp_core::cpu::Cpu>) {
+        self.class = cpu.map_or(CpuClass::Unknown, |c| c.class);
+        if self.is_dirty() {
+            // Keep unsaved edits and the text they started from, so a save
+            // still catches an outside change; only the envelope refreshes.
+            if let (Ok(old), Ok(new)) = (&mut self.loaded, load(&self.config_path, self.class)) {
+                old.env = new.env;
+            }
+        } else {
+            self.reload();
+        }
     }
 
     /// Messages from the Service and Hardware cards and their dialogs.
@@ -795,7 +818,12 @@ impl App {
                 self.renaming = Some((name.clone(), name));
                 return iced::widget::operation::focus(RENAME_ID);
             }
-            Message::Tab(t) => self.tab = t,
+            Message::Tab(t) => {
+                self.tab = t;
+                if t == Tab::Settings {
+                    return read_service_state();
+                }
+            }
             Message::SensorTick => self.sample_locally(),
             Message::StatusTick => {
                 let mut tasks = vec![
@@ -803,10 +831,7 @@ impl App {
                     Task::perform(off_thread(daemon_history), Message::History),
                 ];
                 if self.tab == Tab::Settings {
-                    tasks.push(Task::perform(
-                        off_thread(actions::read_service_state),
-                        Message::ServiceState,
-                    ));
+                    tasks.push(read_service_state());
                 }
                 return Task::batch(tasks);
             }
@@ -844,12 +869,13 @@ impl App {
                 }
             }
             Message::SystemTheme(mode) => self.system_dark = mode == iced::theme::Mode::Dark,
-            Message::Discard => {
+            Message::Discard if !self.locked() => {
                 self.draft = None;
                 self.renaming = None;
                 self.repin = None;
                 self.notice = None;
             }
+            Message::Discard => {}
             Message::Save => return self.save(),
             Message::Saved(outcome) => return self.saved(&outcome),
             Message::Reload => {
@@ -1172,8 +1198,11 @@ mod tests {
     #[test]
     fn second_action_ignored_while_busy() {
         let mut a = app();
-        a.busy = Some(Action::Restart);
+        send(&mut a, Message::Action(Action::Restart));
+        assert_eq!(a.busy, Some(Action::Restart));
         send(&mut a, Message::Action(Action::Repair));
+        send(&mut a, Message::Action(Action::Uninstall));
+        assert_eq!(a.busy, Some(Action::Restart));
         assert!(a.dialog.is_none());
     }
 
@@ -1205,16 +1234,72 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    /// An app whose config file is `on_disk`, in a temp dir, loaded as
+    /// `DEFAULT_CONFIG_TOML`.
+    fn app_on_disk(on_disk: &str, name: &str) -> App {
+        let mut a = app_with(DEFAULT_CONFIG_TOML, name);
+        let dir = a.prefs_path.as_ref().unwrap().parent().unwrap().to_owned();
+        std::fs::create_dir_all(&dir).unwrap();
+        a.config_path = dir.join("config.toml");
+        std::fs::write(&a.config_path, on_disk).unwrap();
+        a
+    }
+
+    fn cpu_u() -> tdp_core::cpu::Cpu {
+        tdp_core::cpu::Cpu {
+            model: "AMD Ryzen 5 PRO 3500U".into(),
+            class: CpuClass::U,
+        }
+    }
+
     #[test]
-    fn redetect_keeps_draft() {
+    fn redetect_keeps_draft_and_the_text_it_was_made_from() {
+        let changed =
+            DEFAULT_CONFIG_TOML.replace("reapply_interval_secs = 60", "reapply_interval_secs = 90");
+        assert_ne!(changed, DEFAULT_CONFIG_TOML);
+        let mut a = app_on_disk(&changed, "redetect-dirty");
+        send(&mut a, Message::SetReapply(120));
+        a.redetected(Some(&cpu_u()));
+        assert_eq!(a.draft.as_ref().unwrap().daemon.reapply_interval_secs, 120);
+        // The save still checks against the text the edits started from.
+        assert_eq!(a.loaded.as_ref().unwrap().text, DEFAULT_CONFIG_TOML);
+    }
+
+    #[test]
+    fn redetect_without_edits_reloads_the_file() {
+        let changed =
+            DEFAULT_CONFIG_TOML.replace("reapply_interval_secs = 60", "reapply_interval_secs = 90");
+        let mut a = app_on_disk(&changed, "redetect-clean");
+        a.redetected(Some(&cpu_u()));
+        assert_eq!(a.loaded.as_ref().unwrap().text, changed);
+        assert!(!a.is_dirty());
+    }
+
+    #[test]
+    fn discard_ignored_while_saving() {
         let mut a = app();
         send(&mut a, Message::SetReapply(120));
-        send(
-            &mut a,
-            Message::ActionDone(Action::Redetect, SaveOutcome::Saved),
-        );
+        a.saving = true;
+        send(&mut a, Message::Discard);
         assert!(a.is_dirty());
-        assert_eq!(a.draft.as_ref().unwrap().daemon.reapply_interval_secs, 120);
+    }
+
+    #[test]
+    fn dialog_ends_rename() {
+        let mut a = app();
+        a.renaming = Some(("silent".into(), "sil".into()));
+        send(&mut a, Message::ConfirmReset);
+        assert!(a.dialog.is_some());
+        assert!(a.renaming.is_none());
+    }
+
+    #[test]
+    fn service_state_read_on_settings_and_after_actions() {
+        let mut a = app();
+        assert_eq!(a.update(Message::Tab(Tab::Status)).units(), 0);
+        assert_eq!(a.update(Message::Tab(Tab::Settings)).units(), 1);
+        let t = a.update(Message::ActionDone(Action::Restart, SaveOutcome::Saved));
+        assert_eq!(t.units(), 1);
     }
 
     #[test]

@@ -373,7 +373,7 @@ fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
         vec![
             button("Discard")
                 .style(secondary_button)
-                .on_press(Message::Discard)
+                .on_press_maybe((!app.locked()).then_some(Message::Discard))
                 .into(),
             button("Save")
                 .style(primary_button)

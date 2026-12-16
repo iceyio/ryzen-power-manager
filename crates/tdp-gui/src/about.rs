@@ -38,26 +38,52 @@ fn real(v: &str) -> Option<&str> {
     (!PLACEHOLDERS.iter().any(|p| p.eq_ignore_ascii_case(v))).then_some(v)
 }
 
+/// A vendor as people write it: no company suffix, and all-caps words
+/// longer than four letters in title case ("TOSHIBA" to "Toshiba"; "ASUS",
+/// "HP" stay).
+fn tidy_vendor(v: &str) -> String {
+    match v {
+        "ASUSTeK COMPUTER INC." => return "ASUS".into(),
+        "Micro-Star International Co., Ltd." => return "MSI".into(),
+        _ => {}
+    }
+    let mut v = v.split(',').next().unwrap_or(v).trim();
+    for suffix in [" Inc.", " Co.", " Corporation", " Corp."] {
+        let cut = v.len().saturating_sub(suffix.len());
+        if cut > 0 && v.get(cut..).is_some_and(|t| t.eq_ignore_ascii_case(suffix)) {
+            v = v[..cut].trim_end();
+        }
+    }
+    v.split(' ')
+        .map(|w| {
+            let caps = w.chars().all(|c| !c.is_ascii_lowercase());
+            if caps && w.len() > 4 && w.is_ascii() {
+                w[..1].to_owned() + &w[1..].to_ascii_lowercase()
+            } else {
+                w.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// "Vendor model" from the DMI fields.
-// shortcut: vendor/model rules cover common laptop makers, extend the table when users report odd names
+// shortcut: vendor/model rules cover common laptop makers, extend tidy_vendor when users report odd names
 pub fn device_name(vendor: &str, product_name: &str, product_version: &str) -> Option<String> {
     let raw_vendor = real(vendor);
-    let vendor = raw_vendor.map(|v| match v {
-        "LENOVO" => "Lenovo",
-        "ASUSTeK COMPUTER INC." => "ASUS",
-        "Dell Inc." => "Dell",
-        "Micro-Star International Co., Ltd." => "MSI",
-        other => other,
-    });
+    let vendor = raw_vendor.map(tidy_vendor);
     // Lenovo keeps the marketing name in product_version, a code in product_name.
     let model = match (raw_vendor, real(product_version)) {
         (Some("LENOVO"), Some(v)) => Some(v),
         _ => real(product_name),
     };
     match (vendor, model) {
-        (Some(v), Some(m)) if m.starts_with(v) => Some(m.to_string()),
+        // The model repeats the vendor, maybe in other case: keep ours.
+        (Some(v), Some(m)) if m.get(..v.len()).is_some_and(|p| p.eq_ignore_ascii_case(&v)) => {
+            Some(format!("{v}{}", &m[v.len()..]))
+        }
         (Some(v), Some(m)) => Some(format!("{v} {m}")),
-        (Some(v), None) => Some(v.to_string()),
+        (Some(v), None) => Some(v),
         (None, Some(m)) => Some(m.to_string()),
         (None, None) => None,
     }
@@ -202,6 +228,30 @@ mod tests {
             device_name("Framework", "System Product Name", "").as_deref(),
             Some("Framework")
         );
+    }
+
+    #[test]
+    fn device_name_title_cases_vendor() {
+        let cases = [
+            ("TOSHIBA", "Satellite C55", "Toshiba Satellite C55"),
+            ("HUAWEI", "MateBook D 16", "Huawei MateBook D 16"),
+            (
+                "SAMSUNG ELECTRONICS CO., LTD.",
+                "Galaxy Book3",
+                "Samsung Electronics Galaxy Book3",
+            ),
+            ("HP", "HP ProBook 445 G8", "HP ProBook 445 G8"),
+            ("TOSHIBA", "TOSHIBA dynabook", "Toshiba dynabook"),
+            ("Acer", "Swift 3", "Acer Swift 3"),
+            ("Médion AG", "Akoya", "Médion AG Akoya"),
+        ];
+        for (vendor, product, want) in cases {
+            assert_eq!(
+                device_name(vendor, product, "").as_deref(),
+                Some(want),
+                "{vendor}"
+            );
+        }
     }
 
     #[test]

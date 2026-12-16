@@ -187,6 +187,10 @@ mod tests {
         assert_eq!(action_message(&outcome(Some(126), "")), "Cancelled");
         assert_eq!(action_message(&outcome(Some(0), "")), "Done");
         assert_eq!(
+            action_message(&outcome(Some(127), "")),
+            save::message(&SaveOutcome::NotAuthorized)
+        );
+        assert_eq!(
             action_message(&outcome(Some(1), "error: usermod failed")),
             "usermod failed"
         );
