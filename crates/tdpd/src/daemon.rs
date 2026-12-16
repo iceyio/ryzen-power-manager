@@ -37,6 +37,8 @@ const MIN_REQUEST_APPLY_GAP: Duration = Duration::from_secs(2);
 /// next periodic apply. Later failures wait for the interval, so a broken
 /// setup does not flood the journal.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
+/// Apply reasons that only renew what firmware resets (limits and extra flags).
+const LIMITS_ONLY: &[&str] = &["periodic", "retry", "resume follow-up"];
 /// How often power usage is read for the GUI's graph (runs `ryzenadj --info`).
 const POWER_SAMPLE_INTERVAL: Duration = INFO_CACHE;
 /// Five minutes of temperature at one sample per 2 s tick.
@@ -465,7 +467,17 @@ impl Daemon {
         self.retry_at = retry.then(|| now + RETRY_AFTER_FAILURE);
 
         // Step 3: CPU settings, except those another power tool manages.
-        let (cpu_errors, skipped) = self.apply_cpu(&profile);
+        // Firmware resets the power limits, not these, so the timed reapplies
+        // leave them alone: a hotkey's power mode sticks until the next
+        // profile, charger, sleep or reload event.
+        let (cpu_errors, skipped) = if LIMITS_ONLY.contains(&reason) {
+            self.last_apply
+                .as_ref()
+                .map(|a| (a.cpu_errors.clone(), a.skipped.clone()))
+                .unwrap_or_default()
+        } else {
+            self.apply_cpu(&profile)
+        };
 
         self.last_apply = Some(ApplyRecord {
             profile: name,
@@ -1570,6 +1582,26 @@ mod tests {
             (Some("low-power"), Some(false)),
             "kept across restarts"
         );
+    }
+
+    #[test]
+    fn timed_reapply_leaves_cpu_settings_alone() {
+        let env = Env::new("timed-cpu");
+        let gov = "sys/devices/system/cpu/cpufreq/policy0/scaling_governor";
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().governor = Some("performance".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.sys(gov), "performance");
+        // A hotkey or the user changes it; timed reapplies keep their hands off.
+        std::fs::write(env.host.root.join(gov), "powersave\n").unwrap();
+        d.tick(AT(&t0, 70), Some(true), None, S0);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "periodic");
+        assert_eq!(env.sys(gov), "powersave");
+        // An asked-for reapply applies the whole profile again.
+        d.handle(Request::Reapply, AT(&t0, 90));
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "requested");
+        assert_eq!(env.sys(gov), "performance");
     }
 
     #[test]

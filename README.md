@@ -103,7 +103,7 @@ temp_c = 90                  # temperature target (Tctl)
 
 | Key                                          | Meaning                                                                                                                                                                       |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reapply_interval_secs`                      | How often the active profile is reapplied (minimum 30 s).                                                                                                                     |
+| `reapply_interval_secs`                      | How often the power limits are reapplied (minimum 30 s). CPU settings are set when the profile changes, on charger changes, after sleep and on `tdpctl reapply`, so a power mode hotkey keeps working until then. |
 | `ac_profile`, `battery_profile`              | Profiles used in `auto` mode; both must exist.                                                                                                                                |
 | `low_battery_percent`, `low_battery_profile` | Optional, set both or neither. In `auto` mode on battery, at or below this charge (1–95 %) the low-battery profile is used until the charge is 5 points higher or AC returns. |
 | `default_mode`                               | `auto` or `manual` (pins `ac_profile`), used only before state is saved.                                                                                                      |
