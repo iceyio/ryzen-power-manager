@@ -68,6 +68,9 @@ pub struct Daemon {
     state: ModeState,
     /// Kept in state.json with the mode; see `state::Saved`.
     stock_governor: Option<String>,
+    stock_power_mode: Option<String>,
+    stock_energy_pref: Option<String>,
+    stock_boost: Option<bool>,
     last_undervolt: Option<i32>,
     backend: Box<dyn Backend>,
     host: Box<dyn Host>,
@@ -113,10 +116,15 @@ impl Daemon {
     ) -> anyhow::Result<Self> {
         let cfg = load_config(&config_path, &cpu)?;
         let saved = state::load(&state_path);
-        let (stock_governor, last_undervolt) = saved.as_ref().map_or((None, None), |s| {
-            (s.stock_governor.clone(), s.last_undervolt)
+        let saved = saved.unwrap_or_else(|| state::Saved {
+            mode: ModeState::initial(&cfg.daemon),
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            last_undervolt: None,
         });
-        let mut st = saved.map_or_else(|| ModeState::initial(&cfg.daemon), |s| s.mode);
+        let mut st = saved.mode;
         if st.reconcile(&cfg) {
             log::warn!("saved profile no longer exists; switching to auto mode");
         }
@@ -126,8 +134,11 @@ impl Daemon {
             cfg,
             cpu,
             state: st,
-            stock_governor,
-            last_undervolt,
+            stock_governor: saved.stock_governor,
+            stock_power_mode: saved.stock_power_mode,
+            stock_energy_pref: saved.stock_energy_pref,
+            stock_boost: saved.stock_boost,
+            last_undervolt: saved.last_undervolt,
             backend,
             host,
             dry_run,
@@ -164,11 +175,34 @@ impl Daemon {
         self.on_ac = on_ac;
         self.low_battery = self.is_low_battery(battery);
         self.resume.observe(suspended);
+        // What the machine had before tdpd's first write, for the GUI's stock values.
+        let root = self.host.root();
+        let before = (
+            self.stock_governor.clone(),
+            self.stock_power_mode.clone(),
+            self.stock_energy_pref.clone(),
+            self.stock_boost,
+        );
         if self.stock_governor.is_none() {
-            self.stock_governor = cpufreq::current_governor(self.host.root());
-            if self.stock_governor.is_some() {
-                self.save_state();
-            }
+            self.stock_governor = cpufreq::current_governor(root);
+        }
+        if self.stock_power_mode.is_none() {
+            self.stock_power_mode = cpufreq::current_power_mode(root);
+        }
+        if self.stock_energy_pref.is_none() {
+            self.stock_energy_pref = cpufreq::current_energy_pref(root);
+        }
+        if self.stock_boost.is_none() {
+            self.stock_boost = cpufreq::current_boost(root);
+        }
+        let after = (
+            self.stock_governor.clone(),
+            self.stock_power_mode.clone(),
+            self.stock_energy_pref.clone(),
+            self.stock_boost,
+        );
+        if after != before {
+            self.save_state();
         }
         self.apply("startup", now);
     }
@@ -323,6 +357,9 @@ impl Daemon {
         let saved = state::Saved {
             mode: self.state.clone(),
             stock_governor: self.stock_governor.clone(),
+            stock_power_mode: self.stock_power_mode.clone(),
+            stock_energy_pref: self.stock_energy_pref.clone(),
+            stock_boost: self.stock_boost,
             last_undervolt: self.last_undervolt,
         };
         if let Err(e) = state::save(&self.state_path, &saved) {
@@ -548,6 +585,9 @@ impl Daemon {
             cpu_family: self.family.clone(),
             capabilities: self.capabilities(),
             stock_governor: self.stock_governor.clone(),
+            stock_power_mode: self.stock_power_mode.clone(),
+            stock_energy_pref: self.stock_energy_pref.clone(),
+            stock_boost: self.stock_boost,
             locks: self.locks.clone(),
             power_access: self.power_access,
         }
@@ -1497,6 +1537,39 @@ mod tests {
             Some("TLP")
         );
         assert_eq!(s.locks.len(), 1);
+    }
+
+    #[test]
+    fn stock_cpu_values_saved_before_first_write() {
+        let env = Env::new("stock-cpu");
+        let mode = "sys/firmware/acpi/platform_profile";
+        let epp = "sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference";
+        let boost = "sys/devices/system/cpu/cpufreq/boost";
+        std::fs::write(env.host.root.join(mode), "low-power\n").unwrap();
+        std::fs::write(env.host.root.join(epp), "power\n").unwrap();
+        std::fs::write(env.host.root.join(boost), "0\n").unwrap();
+        let mut d = env.daemon().unwrap();
+        let p = d.cfg.profiles.get_mut("balanced").unwrap();
+        p.power_mode = Some("performance".into());
+        p.energy_pref = Some("performance".into());
+        p.boost = Some(true);
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.sys(mode), "performance");
+        assert_eq!(env.sys(boost), "1");
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(s.stock_power_mode.as_deref(), Some("low-power"));
+        assert_eq!(s.stock_energy_pref.as_deref(), Some("power"));
+        assert_eq!(s.stock_boost, Some(false));
+
+        let mut d = env.daemon().unwrap();
+        d.start(t0, Some(true), None, S0);
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(
+            (s.stock_power_mode.as_deref(), s.stock_boost),
+            (Some("low-power"), Some(false)),
+            "kept across restarts"
+        );
     }
 
     #[test]

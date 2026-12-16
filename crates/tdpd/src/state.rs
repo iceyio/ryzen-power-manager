@@ -13,6 +13,14 @@ pub struct Saved {
     /// The governor policy0 had before tdpd first wrote one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_governor: Option<String>,
+    /// The platform profile, policy0 energy preference and boost state
+    /// before tdpd first wrote them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_power_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_energy_pref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_boost: Option<bool>,
     /// The last undervolt sent, so turning it off can send 0 once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_undervolt: Option<i32>,
@@ -57,6 +65,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(s.mode, ModeState::manual("turbo"));
         assert_eq!((s.stock_governor, s.last_undervolt), (None, None));
+        assert_eq!((s.stock_power_mode, s.stock_energy_pref), (None, None));
+        assert_eq!(s.stock_boost, None);
     }
 
     #[test]
@@ -68,6 +78,9 @@ mod tests {
         let saved = Saved {
             mode: ModeState::manual("turbo"),
             stock_governor: Some("ondemand".into()),
+            stock_power_mode: Some("balanced".into()),
+            stock_energy_pref: Some("power".into()),
+            stock_boost: Some(false),
             last_undervolt: Some(-10),
         };
         save(&path, &saved).unwrap();

@@ -91,6 +91,14 @@ pub struct Status {
     /// The governor policy0 had when tdpd first started.
     #[serde(default)]
     pub stock_governor: Option<String>,
+    /// The platform profile, energy preference and boost state the machine
+    /// had when tdpd first started.
+    #[serde(default)]
+    pub stock_power_mode: Option<String>,
+    #[serde(default)]
+    pub stock_energy_pref: Option<String>,
+    #[serde(default)]
+    pub stock_boost: Option<bool>,
     /// Settings another power tool manages, with that tool's name.
     #[serde(default)]
     pub locks: BTreeMap<Setting, String>,
@@ -369,6 +377,9 @@ mod tests {
             cpu_family: Some("Picasso".into()),
             capabilities: Capabilities::default(),
             stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
             locks: BTreeMap::new(),
             power_access: None,
         }
@@ -395,6 +406,9 @@ mod tests {
             cpu_family: None,
             capabilities: Capabilities::default(),
             stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
             locks: BTreeMap::new(),
             power_access: None,
         });

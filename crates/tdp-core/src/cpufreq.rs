@@ -100,6 +100,29 @@ pub fn current_governor(root: &Path) -> Option<String> {
     read(&root.join(CPUFREQ).join("policy0/scaling_governor"))
 }
 
+pub fn current_power_mode(root: &Path) -> Option<String> {
+    read(&root.join(PROFILE))
+}
+
+pub fn current_energy_pref(root: &Path) -> Option<String> {
+    read(
+        &root
+            .join(CPUFREQ)
+            .join("policy0/energy_performance_preference"),
+    )
+}
+
+/// The global boost switch, else policy0's.
+pub fn current_boost(root: &Path) -> Option<bool> {
+    let global = root.join(CPUFREQ).join("boost");
+    let file = if global.exists() {
+        global
+    } else {
+        root.join(CPUFREQ).join("policy0/boost")
+    };
+    read(&file).map(|v| v != "0")
+}
+
 /// Writes `value` to each of `paths` whose content differs. Only the first
 /// failure is reported, so a bad write on 16 policies is one line.
 fn write_all(name: &str, paths: &[PathBuf], value: &str, dry_run: bool, out: &mut CpuApply) {
@@ -393,6 +416,34 @@ mod tests {
                 "400000"
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_current_values() {
+        let root = tree("current", &[], &[]);
+        assert_eq!(current_power_mode(&root).as_deref(), Some("balanced"));
+        assert_eq!(
+            current_energy_pref(&root).as_deref(),
+            Some("balance_performance")
+        );
+        assert_eq!(current_boost(&root), Some(true));
+        fs::remove_dir_all(root).unwrap();
+        let root = tree(
+            "current-pboost",
+            &[(&format!("{POLICY}0/boost"), "0\n")],
+            &[
+                "cpufreq/boost",
+                "platform_profile",
+                "energy_performance_preference",
+            ],
+        );
+        assert_eq!(current_boost(&root), Some(false));
+        assert_eq!(current_power_mode(&root), None);
+        assert_eq!(current_energy_pref(&root), None);
+        fs::remove_dir_all(root).unwrap();
+        let root = tree("current-noboost", &[], &["cpufreq/boost"]);
+        assert_eq!(current_boost(&root), None);
         fs::remove_dir_all(root).unwrap();
     }
 

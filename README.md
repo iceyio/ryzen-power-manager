@@ -124,7 +124,7 @@ temp_c = 90                  # temperature target (Tctl)
 | `apu_power_w`                                | APU power limit in watts, on laptops with an AMD graphics card.                                                                                                               |
 | `allow_undervolt`, `undervolt_min`           | `allow_undervolt` turns the `undervolt` key on. `undervolt_min` in `[envelope]` sets how deep it may go (default -30, never below -50). Too much undervolt makes the system unstable. |
 
-The CPU, graphics and undervolt keys are all optional. A key that is left out isn't touched, so the machine keeps whatever it had. A value your machine doesn't offer is skipped and shown in `tdpctl status`. In `tdp-gui`, the graphics clocks, surface temperature and APU power have a toggle; off means **Not set**. Rows your machine can't use are hidden.
+The CPU, graphics and undervolt keys are all optional. A key that is left out isn't touched, so the machine keeps whatever it had. Saving from `tdp-gui` fills the CPU settings with the machine's own values, the ones it had before `tdpd` first changed them. A value your machine doesn't offer is skipped and shown in `tdpctl status`. In `tdp-gui`, the graphics clocks, surface temperature and APU power have a toggle; off means **Not set**. Rows your machine can't use are hidden.
 
 ### Other power tools
 

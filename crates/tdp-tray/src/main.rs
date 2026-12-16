@@ -576,6 +576,9 @@ mod tests {
             cpu_family: None,
             capabilities: tdp_core::ipc::Capabilities::default(),
             stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
             locks: std::collections::BTreeMap::new(),
             power_access: None,
         }

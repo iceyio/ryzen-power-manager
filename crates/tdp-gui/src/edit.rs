@@ -221,18 +221,27 @@ pub struct Stock {
     pub energy_pref: Option<String>,
     pub governor: Option<String>,
     pub max_clock_mhz: Option<u32>,
+    /// `None`: unknown, taken as on.
+    pub boost: Option<bool>,
 }
 
+/// The values tdpd recorded before its first write, when the machine still
+/// offers them; else common defaults.
 pub fn stock(status: &Status) -> Stock {
     let caps = &status.capabilities.cpu;
     let offered = |list: &[String], v: &str| list.iter().any(|x| x == v).then(|| v.to_string());
+    let recorded =
+        |list: &[String], v: &Option<String>| v.as_deref().and_then(|v| offered(list, v));
     Stock {
-        power_mode: offered(&caps.power_modes, "balanced"),
-        energy_pref: offered(&caps.energy_prefs, "balance_performance"),
-        governor: status.stock_governor.clone().or_else(|| {
+        power_mode: recorded(&caps.power_modes, &status.stock_power_mode)
+            .or_else(|| offered(&caps.power_modes, "balanced")),
+        energy_pref: recorded(&caps.energy_prefs, &status.stock_energy_pref)
+            .or_else(|| offered(&caps.energy_prefs, "balance_performance")),
+        governor: recorded(&caps.governors, &status.stock_governor).or_else(|| {
             offered(&caps.governors, "schedutil").or_else(|| offered(&caps.governors, "powersave"))
         }),
         max_clock_mhz: caps.clock_mhz.map(|(_, max)| max),
+        boost: status.stock_boost,
     }
 }
 
@@ -256,7 +265,7 @@ fn fill_profile(p: &mut Profile, s: &Stock) {
     if p.max_clock_mhz.is_none() {
         p.max_clock_mhz = s.max_clock_mhz;
     }
-    p.boost.get_or_insert(true);
+    p.boost.get_or_insert(s.boost.unwrap_or(true));
     p.undervolt.get_or_insert(0);
 }
 
@@ -338,7 +347,7 @@ pub fn changed_from_default(name: &str, p: &Profile, s: &Stock) -> bool {
         || differs(&p.energy_pref, &s.energy_pref)
         || differs(&p.governor, &s.governor)
         || (p.max_clock_mhz.is_some() && p.max_clock_mhz != s.max_clock_mhz)
-        || p.boost == Some(false)
+        || p.boost.is_some_and(|b| b != s.boost.unwrap_or(true))
         || p.undervolt.is_some_and(|u| u != 0)
         || [Opt::GfxMin, Opt::GfxMax, Opt::SkinTemp, Opt::ApuPower]
             .iter()
@@ -526,6 +535,9 @@ mod tests {
                 ..Default::default()
             },
             stock_governor: recorded.map(Into::into),
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
             locks: std::collections::BTreeMap::new(),
             power_access: None,
         }
@@ -550,12 +562,41 @@ mod tests {
         assert_eq!(s.power_mode.as_deref(), Some("balanced"));
         assert_eq!(s.energy_pref.as_deref(), Some("balance_performance"));
         assert_eq!(s.max_clock_mhz, Some(3700));
+        assert_eq!(s.boost, None);
+        // A recorded governor the machine no longer offers is not used.
+        let s = stock(&caps_status(&["schedutil"], &[], Some("ondemand")));
+        assert_eq!(s.governor.as_deref(), Some("schedutil"));
         let s = stock(&caps_status(&["schedutil", "powersave"], &[], None));
         assert_eq!(s.governor.as_deref(), Some("schedutil"));
         let s = stock(&caps_status(&["performance", "powersave"], &[], None));
         assert_eq!(s.governor.as_deref(), Some("powersave"));
         let s = stock(&caps_status(&["performance"], &[], None));
         assert_eq!(s.governor, None);
+    }
+
+    #[test]
+    fn stock_uses_recorded_machine_values() {
+        let mut st = caps_status(&["powersave"], &["balance_performance", "power"], None);
+        st.stock_power_mode = Some("low-power".into());
+        st.stock_energy_pref = Some("power".into());
+        st.stock_boost = Some(false);
+        let s = stock(&st);
+        assert_eq!(s.power_mode.as_deref(), Some("low-power"));
+        assert_eq!(s.energy_pref.as_deref(), Some("power"));
+        assert_eq!(s.boost, Some(false));
+        let mut c = cfg();
+        fill_stock(&mut c, &s);
+        let b = &c.profiles["balanced"];
+        assert_eq!(b.power_mode.as_deref(), Some("low-power"));
+        assert_eq!(b.energy_pref.as_deref(), Some("power"));
+        assert_eq!(b.boost, Some(false));
+        assert!(!changed_from_default("balanced", b, &s));
+        // Recorded values the machine does not offer fall back.
+        st.stock_power_mode = Some("quiet".into());
+        st.stock_energy_pref = Some("default".into());
+        let s = stock(&st);
+        assert_eq!(s.power_mode.as_deref(), Some("balanced"));
+        assert_eq!(s.energy_pref.as_deref(), Some("balance_performance"));
     }
 
     #[test]

@@ -1456,6 +1456,9 @@ mod tests {
                 ..Default::default()
             },
             stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
             locks: BTreeMap::new(),
             power_access: Some(PowerAccess::Available),
         }
