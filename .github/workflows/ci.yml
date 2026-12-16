@@ -43,7 +43,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [debian:stable, ubuntu:latest, fedora:latest, opensuse/leap:latest, archlinux:latest]
+        image:
+          - public.ecr.aws/docker/library/debian:stable
+          - public.ecr.aws/docker/library/ubuntu:latest
+          - quay.io/fedora/fedora:latest
+          - registry.opensuse.org/opensuse/leap:latest
+          - quay.io/archlinux/archlinux:latest
     container: ${{ matrix.image }}
     steps:
       - name: Install the test's own tools
@@ -85,4 +90,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: taiki-e/install-action@cargo-deny
+      - run: cargo deny check

@@ -10,7 +10,7 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container: quay.io/archlinux/archlinux:base-devel
     steps:
       - uses: actions/checkout@v7
       - name: Build the Arch package from the tag's PKGBUILD
