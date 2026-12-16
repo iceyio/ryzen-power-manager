@@ -4,8 +4,7 @@
 use iced::alignment::Vertical;
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{
-    self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, gradient,
-    path::Arc,
+    self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, path::Arc,
 };
 use iced::widget::text::Alignment;
 use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme, font};
@@ -78,11 +77,11 @@ pub fn surfaces(theme: &Theme) -> Surfaces {
         }
     } else {
         Surfaces {
-            panel: rgb(0xfc, 0xfb, 0xf9),
-            well: rgb(0xee, 0xea, 0xe3),
-            border: rgb(0xdc, 0xd5, 0xcb),
-            track: rgb(0xe4, 0xde, 0xd4),
-            grid: rgb(0xea, 0xe5, 0xdd),
+            panel: Color::WHITE,
+            well: rgb(0xf0, 0xf0, 0xf0),
+            border: rgb(0xdc, 0xdc, 0xdc),
+            track: rgb(0xe3, 0xe3, 0xe3),
+            grid: rgb(0xe7, 0xe7, 0xe7),
         }
     }
 }
@@ -91,7 +90,7 @@ pub fn secondary_text(theme: &Theme) -> Color {
     let alpha = if theme.extended_palette().is_dark {
         0.6
     } else {
-        0.64
+        0.68
     };
     theme.palette().text.scale_alpha(alpha)
 }
@@ -101,7 +100,7 @@ pub fn secondary_accent(theme: &Theme) -> Color {
     if theme.extended_palette().is_dark {
         Color::from_rgb8(0x5e, 0xa2, 0xff)
     } else {
-        Color::from_rgb8(0x24, 0x63, 0xa8)
+        Color::from_rgb8(0x70, 0xbe, 0xff)
     }
 }
 
@@ -167,10 +166,10 @@ impl<Message> canvas::Program<Message> for Gauge {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        let width = if self.compact { 10.0 } else { 14.0 };
-        let value_size = if self.compact { 24.0 } else { 36.0 };
-        let unit_size = if self.compact { 11.0 } else { 13.0 };
-        let unit_offset = if self.compact { 17.0 } else { 24.0 };
+        let width = if self.compact { 11.0 } else { 14.0 };
+        let value_size = if self.compact { 26.0 } else { 36.0 };
+        let unit_size = if self.compact { 12.0 } else { 13.0 };
+        let unit_offset = if self.compact { 18.0 } else { 24.0 };
         let mut frame = Frame::new(renderer, bounds.size());
         let center = frame.center();
         let radius = (frame.width().min(frame.height()) / 2.0 - width).max(1.0);
@@ -262,7 +261,7 @@ impl<Message> canvas::Program<Message> for HalfArc {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        const WIDTH: f32 = 10.0;
+        const WIDTH: f32 = 11.0;
         let mut frame = Frame::new(renderer, bounds.size());
         let radius = ((frame.width() / 2.0 - WIDTH).min(frame.height() - WIDTH - 14.0)).max(1.0);
         let center = Point::new(
@@ -311,7 +310,7 @@ impl<Message> canvas::Program<Message> for HalfArc {
             ..label(
                 value,
                 Point::new(center.x, center.y - 4.0),
-                22.0,
+                24.0,
                 theme.palette().text,
             )
         });
@@ -321,7 +320,7 @@ impl<Message> canvas::Program<Message> for HalfArc {
             ..label(
                 self.unit.into(),
                 Point::new(center.x, center.y),
-                11.0,
+                12.0,
                 secondary_text(theme),
             )
         });
@@ -539,6 +538,13 @@ impl Chart {
     #[expect(clippy::cast_precision_loss, reason = "sample counts are small")]
     fn draw_series(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
         let bottom_y = TOP + height;
+        let fill_opacity = |a: f32| {
+            if theme.extended_palette().is_dark {
+                a
+            } else {
+                (a * 1.35).min(0.45)
+            }
+        };
         for sr in &self.series {
             if sr.points.is_empty() {
                 continue;
@@ -557,7 +563,7 @@ impl Chart {
             match sr.kind {
                 SeriesKind::Bars { fill_alpha } => {
                     let bar_w = ((width / sr.points.len() as f32) * 0.62).max(2.0);
-                    let fill = color.scale_alpha(fill_alpha);
+                    let fill = color.scale_alpha(fill_opacity(fill_alpha));
                     for p in sr.points.iter().copied().map(to_pt) {
                         let bh = (bottom_y - p.y).max(1.5);
                         frame.fill_rectangle(
@@ -589,7 +595,7 @@ impl Chart {
                             b.line_to(Point::new(last.x, bottom_y));
                             b.close();
                         });
-                        frame.fill(&area, color.scale_alpha(fill_alpha));
+                        frame.fill(&area, color.scale_alpha(fill_opacity(fill_alpha)));
                     }
                     let line = Path::new(|b| {
                         let mut it = pts.iter().copied();
@@ -994,69 +1000,6 @@ impl<Message> canvas::Program<Message> for IconProgram {
     }
 }
 
-/// The project's rounded-square lightning-bolt emblem.
-struct AppIcon;
-
-impl<Message> canvas::Program<Message> for AppIcon {
-    type State = ();
-
-    fn draw(
-        &self,
-        (): &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let s = frame.width().min(frame.height());
-
-        let bg = Path::rounded_rectangle(Point::ORIGIN, Size::new(s, s), (s * 0.20).into());
-        let grad = gradient::Linear::new(Point::ORIGIN, Point::new(s, s))
-            .add_stop(0.0, Color::from_rgb8(0xff, 0x89, 0x03))
-            .add_stop(1.0, Color::from_rgb8(0xfe, 0x46, 0x00));
-        frame.fill(&bg, grad);
-
-        let mut fill_poly = |pts: &[(f32, f32)]| {
-            let path = Path::new(|b| {
-                for (i, &(x, y)) in pts.iter().enumerate() {
-                    let p = Point::new(x * s, y * s);
-                    if i == 0 { b.move_to(p) } else { b.line_to(p) }
-                }
-                b.close();
-            });
-            frame.fill(&path, Color::WHITE);
-        };
-
-        fill_poly(&[
-            (0.336, 0.126),
-            (0.840, 0.126),
-            (0.552, 0.383),
-            (0.382, 0.582),
-            (0.068, 0.582),
-            (0.068, 0.521),
-            (0.297, 0.307),
-            (0.124, 0.307),
-        ]);
-        fill_poly(&[
-            (0.611, 0.403),
-            (0.932, 0.403),
-            (0.932, 0.457),
-            (0.322, 0.932),
-            (0.459, 0.586),
-        ]);
-
-        vec![frame.into_geometry()]
-    }
-}
-
-pub fn app_icon<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
-    canvas::Canvas::new(AppIcon)
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
-}
-
 pub fn icon<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
     icon_colored(i, size, |t| t.palette().text)
 }
@@ -1140,11 +1083,12 @@ mod tests {
         let dark = Theme::custom("Dark", Palette::DARK);
         let ls = surfaces(&light);
         let ds = surfaces(&dark);
+        assert_eq!(ls.panel, Color::WHITE);
         assert_ne!(ls.panel, ds.panel);
         assert_ne!(ls.well, ds.well);
         assert_ne!(ls.border, ds.border);
         assert_ne!(secondary_accent(&light), secondary_accent(&dark));
-        assert_eq!(secondary_accent(&light), Color::from_rgb8(0x24, 0x63, 0xa8));
+        assert_eq!(secondary_accent(&light), Color::from_rgb8(0x70, 0xbe, 0xff));
         assert_eq!(secondary_accent(&dark), Color::from_rgb8(0x5e, 0xa2, 0xff));
     }
 }

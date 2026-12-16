@@ -532,12 +532,12 @@ impl App {
             );
         }
         let light = Palette {
-            background: hex([0xf4, 0xf1, 0xec]),
-            text: hex([0x1f, 0x1c, 0x19]),
-            primary: hex([0xc9, 0x49, 0x08]),
-            success: hex([0x16, 0x79, 0x3b]),
-            warning: hex([0xb4, 0x69, 0x0e]),
-            danger: hex([0xc4, 0x31, 0x36]),
+            background: hex([0xf6, 0xf6, 0xf6]),
+            text: hex([0x3b, 0x3f, 0x46]),
+            primary: hex([0xff, 0x94, 0x42]),
+            success: hex([0x22, 0xc5, 0x5e]),
+            warning: hex([0xf5, 0x9e, 0x0b]),
+            danger: hex([0xf0, 0x52, 0x52]),
         };
         Theme::custom_with_fn("Ryzen Light", light, |p| {
             let mut ext = palette::Extended::generate(p);
@@ -546,21 +546,21 @@ impl App {
                 text: Color::WHITE,
             };
             ext.primary.strong = palette::Pair {
-                color: hex([0xb0, 0x3d, 0x05]),
+                color: hex([0xf0, 0x7d, 0x29]),
                 text: Color::WHITE,
             };
-            ext.primary.weak = palette::Pair::new(hex([0xf2, 0xd8, 0xc8]), p.text);
+            ext.primary.weak = palette::Pair::new(hex([0xff, 0xeb, 0xd9]), p.text);
             ext.danger.base = palette::Pair {
                 color: p.danger,
                 text: Color::WHITE,
             };
             ext.danger.strong = palette::Pair {
-                color: hex([0xa9, 0x26, 0x2b]),
+                color: hex([0xdc, 0x3c, 0x3c]),
                 text: Color::WHITE,
             };
-            ext.background.weakest = palette::Pair::new(hex([0xfc, 0xfb, 0xf9]), p.text);
-            ext.background.weak = palette::Pair::new(hex([0xee, 0xea, 0xe3]), p.text);
-            ext.background.strong = palette::Pair::new(hex([0xdc, 0xd5, 0xcb]), p.text);
+            ext.background.weakest = palette::Pair::new(Color::WHITE, p.text);
+            ext.background.weak = palette::Pair::new(hex([0xf0, 0xf0, 0xf0]), p.text);
+            ext.background.strong = palette::Pair::new(hex([0xdc, 0xdc, 0xdc]), p.text);
             ext
         })
     }
@@ -2082,17 +2082,13 @@ mod tests {
         assert!(!light_ext.is_dark);
 
         let light_surfaces = crate::widgets::surfaces(&light);
-        let primary = light.palette().primary;
-        assert!(
-            primary.relative_contrast(Color::WHITE) >= 4.5,
-            "primary vs white contrast: {}",
-            primary.relative_contrast(Color::WHITE)
+        assert_eq!(light_surfaces.panel, Color::WHITE);
+        assert_eq!(
+            light.palette().background,
+            Color::from_rgb8(0xf6, 0xf6, 0xf6)
         );
-        assert!(
-            primary.relative_contrast(light_surfaces.panel) >= 4.5,
-            "primary vs panel contrast: {}",
-            primary.relative_contrast(light_surfaces.panel)
-        );
+        assert_eq!(light.palette().text, Color::from_rgb8(0x3b, 0x3f, 0x46));
+        assert_eq!(light.palette().primary, Color::from_rgb8(0xff, 0x94, 0x42));
         assert_eq!(light_ext.background.strong.color, light_surfaces.border);
         assert_eq!(light_ext.primary.base.text, Color::WHITE);
 

@@ -7,15 +7,14 @@ use crate::edit::{self, Field, Opt as Choice};
 use crate::prefs::{self, ThemePref};
 use crate::widgets::{
     Chart, Gauge, HalfArc, Icon, LimitLine, SegmentedBar, Series, SeriesAxis, SeriesColor,
-    SeriesKind, app_icon, icon, icon_colored, icon_muted, power_axis_scale, secondary_accent,
-    secondary_text, surfaces,
+    SeriesKind, icon, icon_colored, icon_muted, power_axis_scale, secondary_text, surfaces,
 };
 use iced::widget::{
     Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, progress_bar,
     radio, responsive, row, rule, scrollable, slider, space, stack, text, text_input, toggler,
     tooltip,
 };
-use iced::{Alignment, Border, Color, Element, Font, Length, Theme, font};
+use iced::{Alignment, Border, Color, Element, Font, Length, Shadow, Theme, Vector, font};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -39,7 +38,7 @@ const SEMIBOLD: Font = Font {
 
 /// Below these widths the side-by-side layouts stack.
 const STATUS_NARROW: f32 = 720.0;
-const BENTO_BOTTOM_HEIGHT: f32 = 356.0;
+const BENTO_BOTTOM_HEIGHT: f32 = 440.0;
 const PROFILES_NARROW: f32 = 640.0;
 const SETTINGS_NARROW: f32 = 520.0;
 
@@ -194,6 +193,10 @@ fn title(label: &str) -> text::Text<'_> {
     text(label).font(BOLD).size(14)
 }
 
+fn status_title(label: &str) -> text::Text<'_> {
+    text(label).font(BOLD).size(16)
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let page = match app.tab {
         Tab::Status => status(app),
@@ -201,17 +204,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Tab::Settings => settings(app),
         Tab::About => about(app),
     };
-    let mut col = column![
-        tab_bar(app.tab),
-        rule::horizontal(1),
-        container(page).padding(16).height(Length::Fill)
-    ];
+    let mut main = column![container(page).padding(16).height(Length::Fill)].width(Length::Fill);
     if let Some(bar) = bottom_bar(app) {
-        col = col.push(rule::horizontal(1)).push(bar);
+        main = main.push(rule::horizontal(1)).push(bar);
     }
+    let content = row![sidebar(app.tab), main]
+        .width(Length::Fill)
+        .height(Length::Fill);
     match &app.dialog {
-        Some(d) => stack![col, opaque(dialog_layer(app, d))].into(),
-        None => col.into(),
+        Some(d) => stack![content, opaque(dialog_layer(app, d))].into(),
+        None => content.into(),
     }
 }
 
@@ -332,13 +334,8 @@ fn repair_rows(checks: Option<&[(Check, State)]>) -> Element<'_, Message> {
     .into()
 }
 
-/// A tab label (with optional icon) and the accent underline when `on`.
-fn underline_tab(
-    tab_icon: Option<Icon>,
-    label: &'static str,
-    on: bool,
-    msg: Message,
-) -> Element<'static, Message> {
+/// A section tab label with the accent underline when `on`.
+fn underline_tab(label: &'static str, on: bool, msg: Message) -> Element<'static, Message> {
     let label = text(label)
         .font(SEMIBOLD)
         .size(14)
@@ -349,20 +346,6 @@ fn underline_tab(
                 secondary_text(th)
             }),
         });
-    let content: Element<'static, Message> = match tab_icon {
-        Some(i) => {
-            let icon_color: fn(&Theme) -> Color = if on {
-                |t| t.palette().primary
-            } else {
-                secondary_text
-            };
-            row![icon_colored(i, 15.0, icon_color), label]
-                .spacing(7)
-                .align_y(Alignment::Center)
-                .into()
-        }
-        None => label.into(),
-    };
     let underline = container(space().height(2))
         .width(Length::Fill)
         .style(move |th: &Theme| container::Style {
@@ -370,7 +353,7 @@ fn underline_tab(
             ..container::Style::default()
         });
     column![
-        button(content)
+        button(label)
             .padding([11, 12])
             .style(button::text)
             .on_press(msg),
@@ -380,27 +363,108 @@ fn underline_tab(
     .into()
 }
 
-fn tab_bar(active: Tab) -> Element<'static, Message> {
-    let brand = row![
-        app_icon(24.0),
-        text("Ryzen TDP Manager").font(BOLD).size(15),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    let tab = |tab_icon: Icon, label: &'static str, t: Tab| {
-        underline_tab(Some(tab_icon), label, t == active, Message::Tab(t))
+fn sidebar_tab(
+    tab_icon: Icon,
+    label: &'static str,
+    on: bool,
+    msg: Message,
+) -> Element<'static, Message> {
+    let icon_color: fn(&Theme) -> Color = if on {
+        |t| t.palette().primary
+    } else {
+        secondary_text
     };
-    let tabs = row![
-        tab(Icon::Activity, "Status", Tab::Status),
-        tab(Icon::Sliders, "Profiles", Tab::Profiles),
-        tab(Icon::Gear, "Settings", Tab::Settings),
-        tab(Icon::Info, "About", Tab::About),
+    let text_color = move |t: &Theme| {
+        if on {
+            t.palette().primary
+        } else {
+            secondary_text(t)
+        }
+    };
+    let content = column![
+        icon_colored(tab_icon, 20.0, icon_color),
+        text(label)
+            .font(SEMIBOLD)
+            .size(11)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .style(move |t: &Theme| text::Style {
+                color: Some(text_color(t)),
+            }),
     ]
-    .spacing(4);
-    row![brand, tabs]
-        .spacing(24)
-        .align_y(Alignment::Center)
-        .padding([0, 16])
+    .width(Length::Fill)
+    .spacing(4)
+    .align_x(Alignment::Center);
+    button(container(content).center(Length::Fill))
+        .width(64)
+        .height(58)
+        .padding(0)
+        .style(move |t: &Theme, status| {
+            let background = if on {
+                let alpha = if t.extended_palette().is_dark {
+                    0.18
+                } else {
+                    0.14
+                };
+                Some(t.palette().primary.scale_alpha(alpha).into())
+            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                Some(surfaces(t).well.into())
+            } else {
+                None
+            };
+            button::Style {
+                background,
+                text_color: text_color(t),
+                border: Border {
+                    radius: 26.0.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(msg)
+        .into()
+}
+
+fn sidebar(active: Tab) -> Element<'static, Message> {
+    let tab = |tab_icon: Icon, label: &'static str, t: Tab| {
+        sidebar_tab(tab_icon, label, t == active, Message::Tab(t))
+    };
+    let pill = container(
+        column![
+            tab(Icon::Activity, "Status", Tab::Status),
+            tab(Icon::Sliders, "Profiles", Tab::Profiles),
+            tab(Icon::Gear, "Settings", Tab::Settings),
+            tab(Icon::Info, "About", Tab::About),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center),
+    )
+    .padding(6)
+    .style(|t: &Theme| {
+        let s = surfaces(t);
+        container::Style {
+            background: Some(s.panel.into()),
+            border: Border {
+                color: s.border,
+                width: 1.0,
+                radius: 34.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::BLACK.scale_alpha(if t.extended_palette().is_dark {
+                    0.35
+                } else {
+                    0.08
+                }),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+            ..container::Style::default()
+        }
+    });
+    container(pill)
+        .center_y(Length::Fill)
+        .padding(iced::Padding::ZERO.left(14).right(2))
         .into()
 }
 
@@ -491,7 +555,7 @@ fn status(app: &App) -> Element<'_, Message> {
         if let Some(e) = extra {
             col = col.push(card(text(e)).width(Length::Fill));
         }
-        col = col.push(status_header(app, size.width < SETTINGS_NARROW));
+        col = col.push(status_header(app, size.width < PROFILES_NARROW));
         col = col.push(readings(app, size.width));
         scroll(col).into()
     })
@@ -549,12 +613,12 @@ fn mode_options(cfg: &Config, status: &Status) -> (Vec<Opt<Option<String>>>, Opt
 fn status_header(app: &App, narrow: bool) -> Element<'_, Message> {
     let st = app.status.as_ref().ok();
     let (cpu, gpu) = hardware_names(&app.about, st);
-    let mut identity = Column::new().spacing(2);
+    let mut identity = Column::new().spacing(4);
     if let Some(c) = cpu {
-        identity = identity.push(text(c).font(BOLD).size(17));
+        identity = identity.push(text(c).font(BOLD).size(30));
     }
     if let Some(g) = gpu {
-        identity = identity.push(text(g).style(muted).size(13));
+        identity = identity.push(text(g).font(SEMIBOLD).size(16).style(muted));
     }
     let picker: Element<'_, Message> = if let (Some(s), Ok(l)) = (st, app.loaded.as_ref()) {
         let (options, selected) = mode_options(&l.cfg, s);
@@ -565,8 +629,8 @@ fn status_header(app: &App, narrow: bool) -> Element<'_, Message> {
             }
         })
         .font(SEMIBOLD)
-        .text_size(14)
-        .padding([7, 12])
+        .text_size(15)
+        .padding([10, 16])
         .style(pick_style)
         .into()
     } else {
@@ -583,14 +647,17 @@ fn status_header(app: &App, narrow: bool) -> Element<'_, Message> {
         disabled_pick(label)
     };
     let header: Element<'_, Message> = if narrow {
-        column![identity, picker].spacing(8).into()
+        column![identity, picker].spacing(10).into()
     } else {
         row![identity, space::horizontal(), picker]
-            .spacing(12)
+            .spacing(16)
             .align_y(Alignment::Center)
             .into()
     };
-    container(header).padding([2, 2]).width(Length::Fill).into()
+    container(header)
+        .padding([12, 4])
+        .width(Length::Fill)
+        .into()
 }
 
 fn readings(app: &App, width: f32) -> Element<'_, Message> {
@@ -609,28 +676,6 @@ fn active_profile(app: &App) -> Option<&Profile> {
     app.loaded.as_ref().ok()?.cfg.profiles.get(name)
 }
 
-fn swatch(secondary: bool) -> Element<'static, Message> {
-    container(space())
-        .width(8)
-        .height(8)
-        .style(move |t: &Theme| container::Style {
-            background: Some(
-                if secondary {
-                    secondary_accent(t)
-                } else {
-                    t.palette().primary
-                }
-                .into(),
-            ),
-            border: Border {
-                radius: 4.0.into(),
-                ..Border::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
-}
-
 fn big_readout<'a>(
     value: Option<f32>,
     decimals: usize,
@@ -638,8 +683,8 @@ fn big_readout<'a>(
 ) -> Element<'a, Message> {
     let num = value.map_or_else(|| "–".to_string(), |v| format!("{v:.decimals$}"));
     row![
-        text(num).font(BOLD).size(26),
-        text(unit).style(muted).size(13)
+        text(num).font(BOLD).size(28),
+        text(unit).style(muted).size(14)
     ]
     .spacing(4)
     .align_y(Alignment::End)
@@ -685,9 +730,7 @@ fn power_hero_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message
                         a: Option<f32>,
                         b: Option<f32>| {
         column![
-            row![swatch(secondary), text(label_text).style(muted).size(12.5)]
-                .spacing(7)
-                .align_y(Alignment::Center),
+            status_title(label_text),
             big_readout(val, 1, "W"),
             canvas(SegmentedBar {
                 value: val,
@@ -698,17 +741,16 @@ fn power_hero_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message
                 limit_b: b,
             })
             .width(Length::Fill)
-            .height(15),
+            .height(18),
         ]
-        .spacing(4)
+        .spacing(6)
     };
 
     let left = column![
-        title("Power"),
-        metric_block("Power usage", false, power_val, lim_a, lim_b),
-        metric_block("Battery draw", true, bat_val, None, None),
+        metric_block("Power Usage", false, power_val, lim_a, lim_b),
+        metric_block("Battery Draw", true, bat_val, None, None),
     ]
-    .spacing(12);
+    .spacing(16);
 
     let mut limit_lines = Vec::new();
     if let Some(p) = profile {
@@ -751,17 +793,17 @@ fn power_hero_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message
     });
 
     if narrow {
-        card(column![left, chart.width(Length::Fill).height(180)].spacing(12))
+        card(column![left, chart.width(Length::Fill).height(220)].spacing(12))
             .width(Length::Fill)
             .into()
     } else {
         card(
             row![
-                left.width(245).height(Length::Fill),
+                left.width(265).height(Length::Fill),
                 chart.width(Length::Fill).height(Length::Fill)
             ]
             .spacing(16)
-            .height(196),
+            .height(240),
         )
         .width(Length::Fill)
         .into()
@@ -816,11 +858,11 @@ fn cpu_card<'a>(
         compact: true,
     })
     .width(Length::FillPortion(1))
-    .height(114);
+    .height(140);
 
     let usage_block = column![
         row![
-            text("CPU usage").style(muted).size(12.5),
+            text("CPU usage").style(muted).size(14),
             space::horizontal(),
             big_readout(usage_val, 0, "%")
         ]
@@ -834,7 +876,7 @@ fn cpu_card<'a>(
             limit_b: None,
         })
         .width(Length::Fill)
-        .height(18)
+        .height(22)
     ]
     .spacing(8)
     .width(Length::FillPortion(1));
@@ -866,14 +908,14 @@ fn cpu_card<'a>(
     })
     .width(Length::Fill)
     .height(if narrow {
-        Length::Fixed(164.0)
+        Length::Fixed(200.0)
     } else {
         Length::Fill
     });
 
     card(
         column![
-            title("CPU"),
+            status_title("CPU"),
             row![clock_gauge, usage_block]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -924,7 +966,7 @@ fn temperature_card<'a>(
     })
     .width(Length::Fill)
     .height(if narrow {
-        Length::Fixed(124.0)
+        Length::Fixed(160.0)
     } else {
         Length::Fill
     });
@@ -932,7 +974,7 @@ fn temperature_card<'a>(
     card(
         column![
             row![
-                title("Temperature"),
+                status_title("Temperature"),
                 space::horizontal(),
                 big_readout(temp_val, 0, "°C")
             ]
@@ -962,9 +1004,9 @@ fn igpu_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
         decimals: 0,
         secondary: true,
     })
-    .width(122)
+    .width(148)
     .height(if narrow {
-        Length::Fixed(86.0)
+        Length::Fixed(112.0)
     } else {
         Length::Fill
     });
@@ -985,7 +1027,7 @@ fn igpu_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
     })
     .width(Length::Fill)
     .height(if narrow {
-        Length::Fixed(86.0)
+        Length::Fixed(112.0)
     } else {
         Length::Fill
     });
@@ -993,9 +1035,9 @@ fn igpu_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
     card(
         column![
             row![
-                title("iGPU"),
+                status_title("iGPU"),
                 space::horizontal(),
-                text(gpu_clock).style(muted).size(12.5)
+                text(gpu_clock).style(muted).size(14)
             ]
             .align_y(Alignment::Center),
             row![half_arc, gpu_chart]
@@ -1130,7 +1172,7 @@ fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Ele
                 Section::Cpu => "CPU",
                 Section::Graphics => "Graphics",
             };
-            underline_tab(None, label, *s == current, Message::Section(*s))
+            underline_tab(label, *s == current, Message::Section(*s))
         })));
     }
     let st = app.status.as_ref().ok();
