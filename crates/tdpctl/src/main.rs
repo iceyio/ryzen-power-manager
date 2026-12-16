@@ -456,10 +456,16 @@ mod tests {
                 reason: "manual".into(),
                 at_unix: 1,
                 error: Some("boom".into()),
+                ..Default::default()
             }),
             apply_pending: false,
             info: None,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         };
         assert_eq!(failed_apply_error(&s, false), Some("boom"));
         assert_eq!(failed_apply_error(&s, true), None);

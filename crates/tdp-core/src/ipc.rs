@@ -3,11 +3,14 @@
 //! Clients only name profiles from the root-owned config; there is no request
 //! that carries raw wattages.
 
+use crate::access::PowerAccess;
 use crate::cpu::CpuClass;
+use crate::cpufreq::{CpuCaps, Setting};
 use crate::mode::Mode;
 use crate::ryzenadj::Info;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -40,6 +43,8 @@ pub enum Request {
     History,
 }
 
+// One reply per request; boxing Status would only add noise at every match.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
@@ -78,16 +83,57 @@ pub struct Status {
     pub apply_pending: bool,
     pub info: Option<Info>,
     pub info_error: Option<String>,
+    /// "CPU Family" from `ryzenadj --info`, e.g. "Picasso".
+    #[serde(default)]
+    pub cpu_family: Option<String>,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    /// The governor policy0 had when tdpd first started.
+    #[serde(default)]
+    pub stock_governor: Option<String>,
+    /// Settings another power tool manages, with that tool's name.
+    #[serde(default)]
+    pub locks: BTreeMap<Setting, String>,
+    /// `None` from older daemons.
+    #[serde(default)]
+    pub power_access: Option<PowerAccess>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Which of the new settings this machine can use.
+// Independent yes/no facts, one per ryzenadj feature.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    #[serde(flatten)]
+    pub cpu: CpuCaps,
+    #[serde(default)]
+    pub gfx_clock: bool,
+    #[serde(default)]
+    pub undervolt: bool,
+    #[serde(default)]
+    pub skin_temp: bool,
+    #[serde(default)]
+    pub apu_power: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyRecord {
     pub profile: String,
     /// What triggered it, e.g. "startup", "resume", "ac change".
     pub reason: String,
     /// Seconds since the Unix epoch.
     pub at_unix: u64,
+    /// The power-limit ryzenadj call failed.
     pub error: Option<String>,
+    /// The second ryzenadj call (graphics clock, undervolt, STT, APU power) failed.
+    #[serde(default)]
+    pub extra_error: Option<String>,
+    /// CPU settings that could not be written.
+    #[serde(default)]
+    pub cpu_errors: Vec<String>,
+    /// Settings skipped, e.g. "CPU governor: not offered".
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +269,68 @@ mod tests {
     }
 
     #[test]
+    fn status_from_older_daemon_parses() {
+        let json = r#"{"type":"status","mode":"auto","active_profile":"balanced","on_ac":true,
+            "cpu_model":"AMD Ryzen 5 3500U","cpu_class":"u","dry_run":false,
+            "last_apply":{"profile":"balanced","reason":"startup","at_unix":1,"error":null},
+            "info":null,"info_error":null}"#;
+        let Response::Status(s) = serde_json::from_str(json).unwrap() else {
+            panic!("expected status");
+        };
+        assert_eq!(s.cpu_family, None);
+        assert_eq!(s.capabilities, Capabilities::default());
+        assert_eq!(s.stock_governor, None);
+        assert!(s.locks.is_empty());
+        assert_eq!(s.power_access, None);
+        let a = s.last_apply.unwrap();
+        assert_eq!(
+            (a.extra_error, a.cpu_errors, a.skipped),
+            (None, vec![], vec![])
+        );
+    }
+
+    #[test]
+    fn status_round_trips_with_locks() {
+        let mut s = sample_status();
+        s.locks.insert(Setting::Governor, "TLP".into());
+        s.power_access = Some(PowerAccess::SecureBoot);
+        s.capabilities.cpu.governors = vec!["schedutil".into()];
+        s.capabilities.gfx_clock = true;
+        let json = serde_json::to_string(&Response::Status(s.clone())).unwrap();
+        assert!(json.contains(r#""locks":{"governor":"TLP"}"#), "{json}");
+        assert!(json.contains(r#""governors":["schedutil"]"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<Response>(&json).unwrap(),
+            Response::Status(s)
+        );
+    }
+
+    fn sample_status() -> Status {
+        Status {
+            mode: Mode::Manual,
+            active_profile: "turbo".into(),
+            on_ac: Some(true),
+            cpu_model: "AMD Ryzen 5 3500U".into(),
+            cpu_class: CpuClass::U,
+            dry_run: false,
+            last_apply: Some(ApplyRecord {
+                profile: "turbo".into(),
+                reason: "manual".into(),
+                at_unix: 1,
+                ..Default::default()
+            }),
+            info: None,
+            apply_pending: false,
+            info_error: Some("dry run".into()),
+            cpu_family: Some("Picasso".into()),
+            capabilities: Capabilities::default(),
+            stock_governor: None,
+            locks: BTreeMap::new(),
+            power_access: None,
+        }
+    }
+
+    #[test]
     fn framing_round_trip() {
         let resp = Response::Status(Status {
             mode: Mode::Manual,
@@ -235,11 +343,16 @@ mod tests {
                 profile: "turbo".into(),
                 reason: "manual".into(),
                 at_unix: 1,
-                error: None,
+                ..Default::default()
             }),
             info: None,
             apply_pending: false,
             info_error: Some("dry run".into()),
+            cpu_family: None,
+            capabilities: Capabilities::default(),
+            stock_governor: None,
+            locks: BTreeMap::new(),
+            power_access: None,
         });
         let mut buf = Vec::new();
         write_message(&mut buf, &resp).unwrap();

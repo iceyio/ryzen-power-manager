@@ -130,6 +130,8 @@ pub enum Log {
     Text(String),
 }
 
+// A status reply arrives every couple of seconds; boxing it buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Message {
     Tab(Tab),
@@ -980,6 +982,11 @@ mod tests {
             apply_pending: false,
             info: None,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         }
     }
 

@@ -573,6 +573,11 @@ mod tests {
             info: None,
             apply_pending: false,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         }
     }
 
@@ -779,7 +784,7 @@ mod tests {
             profile: "silent".into(),
             reason: "ac change".into(),
             at_unix: 100,
-            error: None,
+            ..Default::default()
         });
         let mut tray = TdpTray {
             socket: PathBuf::new(),

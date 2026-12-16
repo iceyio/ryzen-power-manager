@@ -47,6 +47,9 @@ pub struct Daemon {
     cfg: Config,
     cpu: Cpu,
     state: ModeState,
+    /// Kept in state.json with the mode; see `state::Saved`.
+    stock_governor: Option<String>,
+    last_undervolt: Option<i32>,
     backend: Box<dyn Backend>,
     dry_run: bool,
     on_ac: Option<bool>,
@@ -81,7 +84,11 @@ impl Daemon {
         dry_run: bool,
     ) -> anyhow::Result<Self> {
         let cfg = load_config(&config_path, &cpu)?;
-        let mut st = state::load(&state_path).unwrap_or_else(|| ModeState::initial(&cfg.daemon));
+        let saved = state::load(&state_path);
+        let (stock_governor, last_undervolt) = saved.as_ref().map_or((None, None), |s| {
+            (s.stock_governor.clone(), s.last_undervolt)
+        });
+        let mut st = saved.map_or_else(|| ModeState::initial(&cfg.daemon), |s| s.mode);
         if st.reconcile(&cfg) {
             log::warn!("saved profile no longer exists; switching to auto mode");
         }
@@ -91,6 +98,8 @@ impl Daemon {
             cfg,
             cpu,
             state: st,
+            stock_governor,
+            last_undervolt,
             backend,
             dry_run,
             on_ac: None,
@@ -267,9 +276,18 @@ impl Daemon {
     fn set_state(&mut self, st: ModeState) {
         if st != self.state {
             self.state = st;
-            if let Err(e) = state::save(&self.state_path, &self.state) {
-                log::warn!("cannot save {}: {e}", self.state_path.display());
-            }
+            self.save_state();
+        }
+    }
+
+    fn save_state(&self) {
+        let saved = state::Saved {
+            mode: self.state.clone(),
+            stock_governor: self.stock_governor.clone(),
+            last_undervolt: self.last_undervolt,
+        };
+        if let Err(e) = state::save(&self.state_path, &saved) {
+            log::warn!("cannot save {}: {e}", self.state_path.display());
         }
     }
 
@@ -332,6 +350,7 @@ impl Daemon {
             reason: reason.to_string(),
             at_unix: tdp_core::now_unix(),
             error: result.err().map(|e| e.to_string()),
+            ..Default::default()
         });
         self.last_apply_at = Some(now);
         // Live values read before this apply are out of date.
@@ -359,6 +378,11 @@ impl Daemon {
             apply_pending: self.pending_apply.is_some(),
             info,
             info_error,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: self.stock_governor.clone(),
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         }
     }
 
