@@ -12,6 +12,10 @@ pub const MIN_CURRENT_A: u32 = 10;
 pub const MIN_SOC_CURRENT_A: u32 = 5;
 /// Absolute ceiling for any temperature target, even with overrides.
 pub const TEMP_HARD_MAX_C: u32 = 105;
+/// Lowest `undervolt_min` allowed, even with overrides.
+pub const UNDERVOLT_HARD_MIN: i32 = -50;
+/// Default lowest undervolt (Curve Optimizer) offset a profile may set.
+pub const DEFAULT_UNDERVOLT_MIN: i32 = -30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
@@ -22,6 +26,7 @@ pub struct Envelope {
     pub temp_max_c: u32,
     pub current_max_a: u32,
     pub soc_current_max_a: u32,
+    pub undervolt_min: i32,
 }
 
 /// The `[envelope]` config section: each field set replaces the class default.
@@ -42,6 +47,8 @@ pub struct EnvelopeOverride {
     pub current_max_a: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soc_current_max_a: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undervolt_min: Option<i32>,
 }
 
 impl EnvelopeOverride {
@@ -67,6 +74,7 @@ impl Envelope {
             temp_max_c: 95,
             current_max_a,
             soc_current_max_a,
+            undervolt_min: DEFAULT_UNDERVOLT_MIN,
         })
     }
 
@@ -79,6 +87,7 @@ impl Envelope {
             temp_max_c: o.temp_max_c.unwrap_or(self.temp_max_c),
             current_max_a: o.current_max_a.unwrap_or(self.current_max_a),
             soc_current_max_a: o.soc_current_max_a.unwrap_or(self.soc_current_max_a),
+            undervolt_min: o.undervolt_min.unwrap_or(self.undervolt_min),
         }
     }
 }

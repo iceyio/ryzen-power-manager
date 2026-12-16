@@ -31,6 +31,9 @@ allow_soc_limits = false
 # Run on desktop or unrecognised CPUs. They get the U-class envelope unless
 # you override it in [envelope]. Use at your own risk.
 force = false
+# Allow the per-profile undervolt (Curve Optimizer). Too much undervolt makes
+# the machine crash; raise it slowly and test each step.
+allow_undervolt = false
 
 # Optional: override the envelope for your CPU class. The built-in envelopes
 # are conservative project defaults, NOT AMD specifications.
@@ -42,6 +45,7 @@ force = false
 # temp_max_c = 95
 # current_max_a = 70
 # soc_current_max_a = 20
+# undervolt_min = -30
 
 # The profiles below target U-class (15 W) chips such as the Ryzen 5 3500U.
 #
@@ -57,6 +61,23 @@ force = false
 #   vrm_max_current_a  VDD (CPU core) EDC limit, amps
 #   soc_current_a      SoC rail TDC limit, amps (needs allow_soc_limits)
 #   soc_max_current_a  SoC rail EDC limit, amps (needs allow_soc_limits)
+#   power_mode         ACPI platform profile, e.g. "balanced" (see
+#                      /sys/firmware/acpi/platform_profile_choices)
+#   energy_pref        amd-pstate energy preference, e.g. "balance_performance"
+#   governor           CPU governor, e.g. "schedutil" or "powersave"
+#   boost              CPU boost, true or false
+#   max_clock_mhz      highest CPU clock, MHz
+#   undervolt          all-core Curve Optimizer offset, 0 or below
+#                      (needs allow_undervolt; limit set by undervolt_min)
+#   gfx_min_mhz        lowest graphics clock, MHz
+#   gfx_max_mhz        highest graphics clock, MHz
+#   skin_temp_c        surface temperature limit, °C
+#   apu_power_w        APU power limit on laptops with an AMD dGPU, watts
+#
+# Settings your chip or kernel can't use are skipped. Settings another power
+# tool (TLP, power-profiles-daemon, tuned, ...) manages are left to that tool.
+# Leaving out gfx_*, skin_temp_c or apu_power_w keeps whatever value was set
+# last, until sleep or a reboot.
 
 # Lowest the envelope allows: stretches the last of the battery. Expect a
 # sluggish desktop.

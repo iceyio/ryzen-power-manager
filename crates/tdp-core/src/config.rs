@@ -61,6 +61,9 @@ pub struct Advanced {
     /// Allows desktop and unrecognised CPUs.
     #[serde(default)]
     pub force: bool,
+    /// Enables the per-profile `undervolt` (Curve Optimizer). Without it, it is ignored.
+    #[serde(default)]
+    pub allow_undervolt: bool,
 }
 
 /// One named profile. Watts, amps and °C as whole numbers.
@@ -79,6 +82,31 @@ pub struct Profile {
     pub soc_current_a: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soc_max_current_a: Option<u32>,
+    /// ACPI `platform_profile` value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_mode: Option<String>,
+    /// amd-pstate energy performance preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_pref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_clock_mhz: Option<u32>,
+    /// All-core Curve Optimizer offset (needs `allow_undervolt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undervolt: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gfx_min_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gfx_max_mhz: Option<u32>,
+    /// APU surface (skin) temperature limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_temp_c: Option<u32>,
+    /// APU power limit on laptops with an AMD dGPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apu_power_w: Option<u32>,
 }
 
 impl Config {
@@ -114,6 +142,12 @@ const GENERATED_HEADER: &str = "\
 #             stapm_w  sustained power limit (W)    slow_w  average power (W)
 #             fast_w   boost power (W)              temp_c  temperature limit (C)
 #             Each profile needs stapm_w <= slow_w <= fast_w.
+#             power_mode, energy_pref, governor: values your machine offers.
+#             boost: true or false.     max_clock_mhz: highest CPU clock (MHz).
+#             undervolt: 0 or below (needs allow_undervolt).
+#             gfx_min_mhz, gfx_max_mhz: graphics clock range (MHz).
+#             skin_temp_c: surface temperature limit (C).
+#             apu_power_w: APU power limit with an AMD dGPU (W).
 ";
 
 /// The config as TOML text with the tdp-gui comment header.
@@ -159,8 +193,47 @@ mod tests {
         let t = c.profiles.get_mut("turbo").unwrap();
         t.vrm_current_a = Some(60);
         t.soc_max_current_a = Some(15);
+        t.power_mode = Some("balanced".into());
+        t.energy_pref = Some("balance_performance".into());
+        t.governor = Some("schedutil".into());
+        t.boost = Some(false);
+        t.max_clock_mhz = Some(2100);
+        t.undervolt = Some(-10);
+        t.gfx_min_mhz = Some(400);
+        t.gfx_max_mhz = Some(1100);
+        t.skin_temp_c = Some(45);
+        t.apu_power_w = Some(25);
+        c.advanced.allow_undervolt = true;
         c.daemon.reapply_interval_secs = 45;
         assert_eq!(Config::parse(&render(&c)).unwrap(), c);
+    }
+
+    #[test]
+    fn old_config_parses_without_new_fields() {
+        let c = Config::builtin();
+        assert!(!c.advanced.allow_undervolt);
+        for p in c.profiles.values() {
+            assert_eq!(
+                (
+                    &p.power_mode,
+                    &p.energy_pref,
+                    &p.governor,
+                    p.boost,
+                    p.max_clock_mhz
+                ),
+                (&None, &None, &None, None, None)
+            );
+            assert_eq!(
+                (
+                    p.undervolt,
+                    p.gfx_min_mhz,
+                    p.gfx_max_mhz,
+                    p.skin_temp_c,
+                    p.apu_power_w
+                ),
+                (None, None, None, None, None)
+            );
+        }
     }
 
     #[test]
