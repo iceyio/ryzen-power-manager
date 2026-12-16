@@ -625,7 +625,7 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
         )
         .padding(6);
         let editor = card(match cfg.profiles.get(&app.selected) {
-            Some(p) => editor(&app.selected, p, &loaded.env),
+            Some(p) => editor(&app.selected, p, &loaded.env, &app.stock),
             None => space().into(),
         })
         .width(Length::Fill);
@@ -688,13 +688,18 @@ fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, 
 }
 
 #[expect(clippy::cast_precision_loss, reason = "watts are small")]
-fn editor<'a>(name: &'a str, p: &'a Profile, env: &Envelope) -> Element<'a, Message> {
+fn editor<'a>(
+    name: &'a str,
+    p: &'a Profile,
+    env: &Envelope,
+    stock: &edit::Stock,
+) -> Element<'a, Message> {
     let mut head = row![
         text(edit::display_name(name)).font(BOLD).size(20),
         space::horizontal()
     ]
     .align_y(Alignment::Center);
-    if edit::changed_from_default(name, p) {
+    if edit::changed_from_default(name, p, stock) {
         head = head.push(
             button("Reset to default")
                 .style(secondary_button)

@@ -2,7 +2,7 @@
 //! changes and saving.
 
 use crate::actions::{self, Cmd};
-use crate::edit::{self, EditError, Field};
+use crate::edit::{self, EditError, Field, Opt, Stock};
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
 use iced::futures::channel::oneshot;
@@ -10,8 +10,9 @@ use iced::theme::Palette;
 use iced::{Color, Subscription, Task, Theme, keyboard, system, time, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tdp_core::config::Config;
+use tdp_core::config::{Config, Profile};
 use tdp_core::cpu::CpuClass;
+use tdp_core::cpufreq::Setting;
 use tdp_core::envelope::Envelope;
 use tdp_core::health::{self, Check, State};
 use tdp_core::ipc::{Request, Response, Status, call};
@@ -55,6 +56,12 @@ pub struct App {
     /// Some only while it differs from the loaded config.
     pub draft: Option<Config>,
     pub selected: String,
+    /// The profile editor's section tab; back to Power on each Select.
+    pub section: Section,
+    /// The machine's stock CPU settings, from the first daemon status.
+    pub stock: Stock,
+    /// Whether `stock` came from the daemon yet.
+    stock_known: bool,
     /// (old name, text field)
     pub renaming: Option<(String, String)>,
     pub status: Result<Status, String>,
@@ -92,6 +99,18 @@ pub struct App {
     class: CpuClass,
     config_path: PathBuf,
     close_id: Option<window::Id>,
+}
+
+/// The profile editor's section tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the profile view uses it from the next commit")
+)]
+pub enum Section {
+    Power,
+    Cpu,
+    Graphics,
 }
 
 /// The daemon's graphs as `(seconds ago, value)` pairs.
@@ -133,6 +152,10 @@ pub enum Log {
 // A status reply arrives every couple of seconds; boxing it buys nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the profile view uses it from the next commit")
+)]
 pub enum Message {
     Tab(Tab),
     SensorTick,
@@ -152,6 +175,12 @@ pub enum Message {
     Delete(String),
     Reset,
     SetField(Field, u32),
+    Section(Section),
+    SetChoice(Setting, String),
+    SetBoost(bool),
+    SetMaxClock(u32),
+    SetUndervolt(i32),
+    SetOpt(Opt, Option<u32>),
     SetAc(String),
     SetBattery(String),
     SetLowBattery(Option<String>),
@@ -311,6 +340,9 @@ impl App {
             loaded,
             draft: None,
             selected,
+            section: Section::Power,
+            stock: Stock::default(),
+            stock_known: false,
             renaming: None,
             status: Err("Connecting to the daemon".into()),
             temp: History::new(monitor::TEMP_SAMPLES),
@@ -468,6 +500,9 @@ impl App {
     fn reload(&mut self) {
         self.loaded = load(&self.config_path, self.class);
         self.draft = None;
+        if self.stock_known {
+            self.fill_stock();
+        }
         self.renaming = None;
         if let Ok(l) = &self.loaded
             && !l.cfg.profiles.contains_key(&self.selected)
@@ -592,6 +627,7 @@ impl App {
             Message::Select(name) => {
                 self.selected = name;
                 self.renaming = None;
+                self.section = Section::Power;
             }
             Message::New => {
                 let from = self.selected.clone();
@@ -615,9 +651,20 @@ impl App {
                 }
             }
             Message::Reset => {
-                let sel = self.selected.clone();
-                self.edit(|c| edit::reset(c, &sel));
+                let (sel, stock) = (self.selected.clone(), self.stock.clone());
+                self.edit(|c| edit::reset(c, &sel, &stock));
             }
+            Message::Section(s) => self.section = s,
+            Message::SetChoice(setting, v) => self.edit_selected(|p| match setting {
+                Setting::PowerMode => p.power_mode = Some(v),
+                Setting::EnergyPref => p.energy_pref = Some(v),
+                Setting::Governor => p.governor = Some(v),
+                Setting::Boost | Setting::MaxClock => {}
+            }),
+            Message::SetBoost(on) => self.edit_selected(|p| p.boost = Some(on)),
+            Message::SetMaxClock(mhz) => self.edit_selected(|p| p.max_clock_mhz = Some(mhz)),
+            Message::SetUndervolt(n) => self.edit_selected(|p| p.undervolt = Some(n)),
+            Message::SetOpt(o, v) => self.edit_selected(|p| edit::set_opt(p, o, v)),
             Message::SetField(f, v) => {
                 let (Ok(loaded), sel) = (&self.loaded, self.selected.clone()) else {
                     return;
@@ -630,6 +677,41 @@ impl App {
                 });
             }
             _ => {}
+        }
+    }
+
+    fn on_status(&mut self, r: Result<Status, String>) {
+        if let Ok(s) = &r {
+            if s.mode == Mode::Auto {
+                self.repin = None;
+            }
+            if !self.stock_known {
+                self.stock = edit::stock(s);
+                self.stock_known = true;
+                self.fill_stock();
+            }
+        }
+        self.status = r;
+    }
+
+    fn edit_selected(&mut self, f: impl FnOnce(&mut Profile)) {
+        let sel = self.selected.clone();
+        self.edit(|c| {
+            f(c.profiles.get_mut(&sel).ok_or(EditError::Missing)?);
+            Ok(())
+        });
+    }
+
+    /// Fills the stock CPU settings into the loaded config and the draft,
+    /// so the editor shows real values without the config turning dirty.
+    fn fill_stock(&mut self) {
+        let Ok(loaded) = &mut self.loaded else {
+            return;
+        };
+        edit::fill_stock(&mut loaded.cfg, &self.stock);
+        if let Some(mut d) = self.draft.take() {
+            edit::fill_stock(&mut d, &self.stock);
+            self.draft = (d != loaded.cfg).then_some(d);
         }
     }
 
@@ -673,6 +755,10 @@ impl App {
         let mut cfg = Config::builtin();
         cfg.advanced = loaded.cfg.advanced.clone();
         cfg.envelope = loaded.cfg.envelope.clone();
+        if self.stock_known {
+            // The loaded config was filled too; compare like with like.
+            edit::fill_stock(&mut cfg, &self.stock);
+        }
         let undo = (self.draft.clone(), self.selected.clone(), self.repin.take());
         if !cfg.profiles.contains_key(&self.selected) {
             self.selected = first_profile(&cfg);
@@ -858,14 +944,7 @@ impl App {
             Message::Tab(t) => return self.switch_tab(t),
             Message::SensorTick => self.sample_locally(),
             Message::StatusTick => return self.status_tick(),
-            Message::Status(r) => {
-                if let Ok(s) = &r
-                    && s.mode == Mode::Auto
-                {
-                    self.repin = None;
-                }
-                self.status = r;
-            }
+            Message::Status(r) => self.on_status(r),
             Message::History(r) => self.history(r),
             Message::ModeAuto | Message::ModeManual | Message::PickManual(_) => {
                 if let Some(req) = self.status.as_ref().ok().and_then(|s| mode_request(&m, s)) {
@@ -878,7 +957,13 @@ impl App {
             | Message::RenameCommit
             | Message::Delete(_)
             | Message::Reset
-            | Message::SetField(..)) => self.update_profile(m),
+            | Message::SetField(..)
+            | Message::Section(_)
+            | Message::SetChoice(..)
+            | Message::SetBoost(_)
+            | Message::SetMaxClock(_)
+            | Message::SetUndervolt(_)
+            | Message::SetOpt(..)) => self.update_profile(m),
             Message::SetAc(p) => self.set_daemon(|d| d.ac_profile = p),
             Message::SetBattery(p) => self.set_daemon(|d| d.battery_profile = p),
             Message::SetLowBattery(p) => {
@@ -988,6 +1073,64 @@ mod tests {
             locks: std::collections::BTreeMap::new(),
             power_access: None,
         }
+    }
+
+    fn status_with_caps() -> Status {
+        let mut s = sample_status(Mode::Auto, "balanced");
+        s.capabilities.cpu.governors = vec!["ondemand".into(), "performance".into()];
+        s.capabilities.cpu.clock_mhz = Some((1400, 3700));
+        s.stock_governor = Some("ondemand".into());
+        s
+    }
+
+    #[test]
+    fn fill_on_first_status_is_not_dirty() {
+        let mut a = app();
+        send(&mut a, Message::Status(Ok(status_with_caps())));
+        assert!(!a.is_dirty());
+        let p = &a.config().unwrap().profiles["balanced"];
+        assert_eq!(p.governor.as_deref(), Some("ondemand"));
+        assert_eq!(
+            (p.boost, p.undervolt, p.max_clock_mhz),
+            (Some(true), Some(0), Some(3700))
+        );
+        // An edit made before the first status keeps the draft dirty and filled.
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        send(&mut a, Message::SetField(Field::PowerLimit, 18));
+        send(&mut a, Message::Status(Ok(status_with_caps())));
+        assert!(a.is_dirty());
+        assert_eq!(
+            a.draft.as_ref().unwrap().profiles["balanced"]
+                .governor
+                .as_deref(),
+            Some("ondemand")
+        );
+        send(
+            &mut a,
+            Message::SetChoice(Setting::Governor, "performance".into()),
+        );
+        send(&mut a, Message::SetBoost(false));
+        send(&mut a, Message::SetMaxClock(2400));
+        send(&mut a, Message::SetUndervolt(-5));
+        send(&mut a, Message::SetOpt(Opt::SkinTemp, Some(45)));
+        let p = &a.draft.as_ref().unwrap().profiles["balanced"];
+        assert_eq!(p.governor.as_deref(), Some("performance"));
+        assert_eq!(
+            (p.boost, p.max_clock_mhz, p.undervolt, p.skin_temp_c),
+            (Some(false), Some(2400), Some(-5), Some(45))
+        );
+    }
+
+    #[test]
+    fn select_resets_section() {
+        let mut a = app();
+        send(&mut a, Message::Section(Section::Cpu));
+        assert_eq!(a.section, Section::Cpu);
+        send(&mut a, Message::Section(Section::Graphics));
+        assert_eq!(a.section, Section::Graphics);
+        send(&mut a, Message::Select("turbo".into()));
+        assert_eq!(a.section, Section::Power);
     }
 
     #[test]
