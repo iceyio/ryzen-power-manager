@@ -707,10 +707,7 @@ impl Daemon {
             apply_pending: self.pending_apply.is_some(),
             last_apply_profile: self.last_apply.as_ref().map(|a| a.profile.clone()),
             last_apply_error: self.last_apply.as_ref().and_then(|a| a.error.clone()),
-            last_apply_extra_error: self
-                .last_apply
-                .as_ref()
-                .and_then(|a| a.extra_error.clone()),
+            last_apply_extra_error: self.last_apply.as_ref().and_then(|a| a.extra_error.clone()),
             power_access: self.power_access,
             profiles: self.profiles(),
         }

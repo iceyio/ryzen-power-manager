@@ -650,7 +650,10 @@ mod tests {
             ],
         );
         let dev = drm.join("card1/device");
-        assert_eq!(read_gpu_usage_from(&dev.join("gpu_busy_percent")), Some(45.0));
+        assert_eq!(
+            read_gpu_usage_from(&dev.join("gpu_busy_percent")),
+            Some(45.0)
+        );
         let src = find_gpu_clock_source(&dev).unwrap();
         assert!(matches!(src, GpuClockSource::HwmonFreq(_)));
         assert!((read_gpu_clock_from(&src).unwrap() - 1.2).abs() < 1e-4);

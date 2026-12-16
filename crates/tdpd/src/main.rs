@@ -118,8 +118,14 @@ impl SensorReader {
             temp_c: self.k10temp.as_deref().and_then(sensors::read_temp_c),
             clock_ghz: sensors::read_clock_ghz_from(&self.cpu_freqs),
             usage_pct,
-            gpu_usage_pct: self.gpu_busy.as_deref().and_then(sensors::read_gpu_usage_from),
-            gpu_clock_ghz: self.gpu_clock.as_ref().and_then(sensors::read_gpu_clock_from),
+            gpu_usage_pct: self
+                .gpu_busy
+                .as_deref()
+                .and_then(sensors::read_gpu_usage_from),
+            gpu_clock_ghz: self
+                .gpu_clock
+                .as_ref()
+                .and_then(sensors::read_gpu_clock_from),
             battery_w,
         }
     }
@@ -169,7 +175,8 @@ fn run(args: Args) -> anyhow::Result<()> {
     log::info!("listening on {}", args.socket.display());
 
     let mut subscribers: Vec<Sender<Response>> = Vec::new();
-    let initial_power = power::read_power(&args.power_supply_dir, daemon.has_low_battery_rule(), false);
+    let initial_power =
+        power::read_power(&args.power_supply_dir, daemon.has_low_battery_rule(), false);
     daemon.start(
         Instant::now(),
         initial_power.on_ac,
@@ -207,7 +214,12 @@ fn run(args: Args) -> anyhow::Result<()> {
                 daemon.has_low_battery_rule(),
                 sampling,
             );
-            daemon.tick(now, pwr.on_ac, pwr.battery_percent, resume::suspended_time());
+            daemon.tick(
+                now,
+                pwr.on_ac,
+                pwr.battery_percent,
+                resume::suspended_time(),
+            );
             broadcast(&mut subscribers, &mut daemon, now);
             if sampling {
                 let sample = sensor_reader.read(pwr.battery_draw_w);

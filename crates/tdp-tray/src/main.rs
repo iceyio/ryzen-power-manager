@@ -675,8 +675,8 @@ fn main() {
     let has_error = Arc::new(AtomicBool::new(false));
     let (err_tx, err_rx) = std::sync::mpsc::channel();
     let initial_view = View::fetch(&args.socket);
-    let mut last_view = initial_view.clone();
-    let mut last_seq = 0;
+    let last_view = initial_view.clone();
+    let last_seq = 0;
     let tray = TdpTray {
         view: initial_view,
         socket: args.socket.clone(),
@@ -703,11 +703,32 @@ fn main() {
     std::thread::spawn(move || {
         while err_rx.recv().is_ok() {
             while err_rx.recv_timeout(ERROR_TTL).is_ok() {}
-            if err_handle.update(|t| t.expire_error(Instant::now())).is_none() {
+            if err_handle
+                .update(|t| t.expire_error(Instant::now()))
+                .is_none()
+            {
                 break;
             }
         }
     });
+    run_subscribe_loop(
+        &args.socket,
+        &handle,
+        &action_seq,
+        &has_error,
+        last_seq,
+        last_view,
+    );
+}
+
+fn run_subscribe_loop(
+    socket: &Path,
+    handle: &ksni::blocking::Handle<TdpTray>,
+    action_seq: &AtomicU64,
+    has_error: &AtomicBool,
+    mut last_seq: u64,
+    mut last_view: View,
+) {
     loop {
         let mut push = |seq: u64, view: View| {
             handle
@@ -715,9 +736,9 @@ fn main() {
                 .is_some()
         };
         match subscribe_session(
-            &args.socket,
-            &action_seq,
-            &has_error,
+            socket,
+            action_seq,
+            has_error,
             &mut last_seq,
             &mut last_view,
             &mut push,
@@ -725,14 +746,7 @@ fn main() {
             SubscribeOutcome::Closed => break,
             SubscribeOutcome::Unsupported => {
                 log::info!("daemon does not support subscribe; falling back to polling");
-                legacy_poll_loop(
-                    &args.socket,
-                    &handle,
-                    &action_seq,
-                    &has_error,
-                    last_seq,
-                    last_view,
-                );
+                legacy_poll_loop(socket, handle, action_seq, has_error, last_seq, last_view);
                 break;
             }
             SubscribeOutcome::Disconnected(msg) => {

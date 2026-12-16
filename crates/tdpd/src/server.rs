@@ -106,7 +106,11 @@ pub fn spawn(listener: UnixListener, jobs: Sender<Job>) {
     spawn_with_limit(listener, jobs, MAX_CLIENTS);
 }
 
-fn spawn_with_limit(listener: UnixListener, jobs: Sender<Job>, max_clients: usize) -> Arc<AtomicUsize> {
+fn spawn_with_limit(
+    listener: UnixListener,
+    jobs: Sender<Job>,
+    max_clients: usize,
+) -> Arc<AtomicUsize> {
     let spawned_workers = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
     let pool = Arc::new(WorkerPool {
@@ -426,7 +430,10 @@ mod tests {
             })
             .is_ok()
         {
-            assert!(std::time::Instant::now() < deadline, "subscriber never cleaned up");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "subscriber never cleaned up"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         std::fs::remove_dir_all(dir).unwrap();

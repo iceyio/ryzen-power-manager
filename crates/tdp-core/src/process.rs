@@ -129,7 +129,13 @@ pub enum RunError {
 fn open_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::{FromRawFd, RawFd};
     // SAFETY: `pidfd_open` takes a PID and flags (0); returning `-1` on failure is safe.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_uint::from(pid), 0 as libc::c_uint) };
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            libc::c_uint::from(pid),
+            0 as libc::c_uint,
+        )
+    };
     if fd >= 0 {
         // SAFETY: `pidfd_open` returned a valid, newly opened file descriptor.
         Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as RawFd) })
