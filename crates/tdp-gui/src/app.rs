@@ -58,8 +58,8 @@ pub struct App {
     pub selected: String,
     /// The profile editor's section tab; back to Power on each Select.
     pub section: Section,
-    /// A value being typed into a slider row's box, applied on Enter.
-    pub value_edit: Option<(ValueKey, String)>,
+    /// A value being typed into a slider row's box.
+    pub value_edit: Option<ValueEdit>,
     /// Whether the tray starts at login; `None` until read.
     pub autostart: Option<bool>,
     /// The machine's stock CPU settings, from the first daemon status.
@@ -113,6 +113,18 @@ pub enum ValueKey {
     MaxClock,
     Undervolt,
 }
+
+/// Text being typed into a value box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueEdit {
+    pub key: ValueKey,
+    pub text: String,
+    /// The last keystroke.
+    pub at: Instant,
+}
+
+/// How long typing stops before an out-of-range value snaps into range.
+pub const TYPING_PAUSE: Duration = Duration::from_millis(1500);
 
 /// The profile editor's section tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -716,51 +728,73 @@ impl App {
 
     /// Applies the typed value, clamped like its slider; text that isn't a
     /// number is dropped.
+    fn commit_value(&mut self) {
+        if let Some(e) = self.value_edit.take() {
+            self.apply_typed(e.key, &e.text, false);
+        }
+    }
+
+    fn type_value(&mut self, key: ValueKey, text: String) {
+        self.apply_typed(key, &text, true);
+        self.value_edit = Some(ValueEdit {
+            key,
+            text,
+            at: Instant::now(),
+        });
+    }
+
+    /// Once typing stops, an out-of-range value snaps into range.
+    fn commit_after_pause(&mut self) {
+        if self
+            .value_edit
+            .as_ref()
+            .is_some_and(|e| e.at.elapsed() >= TYPING_PAUSE)
+        {
+            self.commit_value();
+        }
+    }
+
+    /// Sets the setting from typed text. `live` (still typing) applies only
+    /// values inside the slider's range, so "1" on the way to "18" waits.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "clamped to a few thousand MHz first"
+        reason = "rounded and clamped to the slider's range first"
     )]
-    fn commit_value(&mut self) {
-        let Some((key, text)) = self.value_edit.take() else {
-            return;
-        };
+    fn apply_typed(&mut self, key: ValueKey, text: &str, live: bool) {
         let Ok(loaded) = &self.loaded else {
             return;
         };
         let env = loaded.env;
-        let text = text.trim().replace('\u{2212}', "-");
-        match key {
-            ValueKey::Field(f) => {
-                if let Ok(v) = text.parse::<u32>() {
-                    self.edit_selected(|p| edit::set_field(p, f, v, &env));
-                }
-            }
-            ValueKey::Opt(o) => {
-                if let Ok(v) = text.parse::<u32>() {
-                    let r = edit::opt_range(o, &env);
-                    let v = v.clamp(*r.start(), *r.end());
-                    self.edit_selected(|p| edit::set_opt(p, o, Some(v)));
-                }
-            }
+        let Ok(n) = text.trim().replace('\u{2212}', "-").parse::<f64>() else {
+            return;
+        };
+        let span = |r: std::ops::RangeInclusive<u32>| (f64::from(*r.start()), f64::from(*r.end()));
+        let (n, (lo, hi)) = match key {
+            ValueKey::Field(f) => (n.round(), span(edit::field_range(f, &env))),
+            ValueKey::Opt(o) => (n.round(), span(edit::opt_range(o, &env))),
             ValueKey::MaxClock => {
                 let clock = self
                     .status
                     .as_ref()
                     .ok()
                     .and_then(|s| s.capabilities.cpu.clock_mhz);
-                if let (Ok(ghz), Some((lo, hi))) = (text.parse::<f64>(), clock)
-                    && ghz.is_finite()
-                {
-                    let mhz = (ghz * 1000.0).round().clamp(f64::from(lo), f64::from(hi)) as u32;
-                    self.edit_selected(|p| p.max_clock_mhz = Some(mhz));
-                }
+                let Some((lo, hi)) = clock else {
+                    return;
+                };
+                ((n * 1000.0).round(), span(lo..=hi))
             }
-            ValueKey::Undervolt => {
-                if let Ok(n) = text.parse::<i32>() {
-                    self.edit_selected(|p| p.undervolt = Some(n.clamp(env.undervolt_min, 0)));
-                }
-            }
+            ValueKey::Undervolt => (n.round(), (f64::from(env.undervolt_min), 0.0)),
+        };
+        if !n.is_finite() || (live && !(lo..=hi).contains(&n)) {
+            return;
+        }
+        let v = n.clamp(lo, hi);
+        match key {
+            ValueKey::Field(f) => self.edit_selected(|p| edit::set_field(p, f, v as u32, &env)),
+            ValueKey::Opt(o) => self.edit_selected(|p| edit::set_opt(p, o, Some(v as u32))),
+            ValueKey::MaxClock => self.edit_selected(|p| p.max_clock_mhz = Some(v as u32)),
+            ValueKey::Undervolt => self.edit_selected(|p| p.undervolt = Some(v as i32)),
         }
     }
 
@@ -1055,7 +1089,7 @@ impl App {
             | Message::New
             | Message::Reset
             | Message::ValueCommit => self.commit_value(),
-            Message::ValueText(k, _) if self.value_edit.as_ref().is_some_and(|(e, _)| e != k) => {
+            Message::ValueText(k, _) if self.value_edit.as_ref().is_some_and(|e| e.key != *k) => {
                 self.commit_value();
             }
             _ => {}
@@ -1065,7 +1099,7 @@ impl App {
     pub fn update(&mut self, m: Message) -> Task<Message> {
         self.settle_value_edit(&m);
         match m {
-            Message::ValueText(k, t) => self.value_edit = Some((k, t)),
+            Message::ValueText(key, text) => self.type_value(key, text),
             Message::SetAutostart(on) => return set_autostart(on),
             Message::AutostartState(on) | Message::AutostartSet(Ok(on)) => self.autostart = on,
             Message::AutostartSet(Err(e)) => {
@@ -1076,7 +1110,10 @@ impl App {
                 return iced::widget::operation::focus(RENAME_ID);
             }
             Message::Tab(t) => return self.switch_tab(t),
-            Message::SensorTick => self.sample_locally(),
+            Message::SensorTick => {
+                self.commit_after_pause();
+                self.sample_locally();
+            }
             Message::StatusTick => return self.status_tick(),
             Message::Status(r) => self.on_status(r),
             Message::History(r) => self.history(r),
@@ -1727,24 +1764,34 @@ mod tests {
     }
 
     #[test]
-    fn typed_value_sets_on_enter_clamped() {
+    fn typed_value_applies_while_typing() {
         let mut a = app();
         send(&mut a, Message::Select("balanced".into()));
-        send(
-            &mut a,
-            Message::ValueText(ValueKey::Field(Field::PowerLimit), "18".into()),
-        );
-        assert_eq!(balanced(&a).stapm_w, 15, "not before Enter");
-        send(&mut a, Message::ValueCommit);
-        assert_eq!(balanced(&a).stapm_w, 18);
-        assert_eq!(a.value_edit, None);
-        typed(&mut a, ValueKey::Field(Field::PowerLimit), "99");
-        assert_eq!(balanced(&a).stapm_w, 25);
-        typed(&mut a, ValueKey::Field(Field::PowerLimit), "abc");
-        assert_eq!(balanced(&a).stapm_w, 25);
-        assert_eq!(a.value_edit, None);
+        let key = ValueKey::Field(Field::PowerLimit);
+        send(&mut a, Message::ValueText(key, "1".into()));
+        assert_eq!(balanced(&a).stapm_w, 15, "1 W is out of range: wait");
+        send(&mut a, Message::ValueText(key, "18".into()));
+        assert_eq!(balanced(&a).stapm_w, 18, "no Enter needed");
+        assert!(a.value_edit.is_some(), "the box keeps what was typed");
         typed(&mut a, ValueKey::Opt(Opt::GfxMax), "800");
         assert_eq!(balanced(&a).gfx_max_mhz, Some(800));
+    }
+
+    #[test]
+    fn out_of_range_value_snaps_after_a_pause_or_enter() {
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        let key = ValueKey::Field(Field::PowerLimit);
+        send(&mut a, Message::ValueText(key, "99".into()));
+        send(&mut a, Message::SensorTick);
+        assert_eq!(balanced(&a).stapm_w, 15, "still typing");
+        a.value_edit.as_mut().unwrap().at -= TYPING_PAUSE;
+        send(&mut a, Message::SensorTick);
+        assert_eq!(balanced(&a).stapm_w, 25);
+        assert_eq!(a.value_edit, None);
+        typed(&mut a, key, "abc");
+        assert_eq!(balanced(&a).stapm_w, 25);
+        assert_eq!(a.value_edit, None);
     }
 
     #[test]

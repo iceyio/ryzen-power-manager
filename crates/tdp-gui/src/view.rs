@@ -2,7 +2,7 @@
 
 use crate::about;
 use crate::actions::{check_label, state_label};
-use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab, ValueKey};
+use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab, ValueEdit, ValueKey};
 use crate::edit::{self, Field, Opt as Choice};
 use crate::prefs::ThemePref;
 use crate::widgets::{
@@ -849,16 +849,16 @@ fn plain_value<'a>(s: impl Into<String>) -> Element<'a, Message> {
     text(s.into()).into()
 }
 
-/// A number you can type, applied on Enter; `shown` is the current value
+/// A number you can type, applied as you type; `shown` is the current value
 /// without its unit.
 fn value_box<'a>(
-    edit: Option<&'a (ValueKey, String)>,
+    edit: Option<&'a ValueEdit>,
     key: ValueKey,
     shown: String,
     unit: &'static str,
 ) -> Element<'a, Message> {
     let current = match edit {
-        Some((k, t)) if *k == key => t.clone(),
+        Some(e) if e.key == key => e.text.clone(),
         _ => shown,
     };
     row![
@@ -901,7 +901,7 @@ fn power_rows<'a>(
     p: &'a Profile,
     env: Envelope,
     st: Option<&Status>,
-    edit: Option<&'a (ValueKey, String)>,
+    edit: Option<&'a ValueEdit>,
 ) -> Element<'a, Message> {
     let note = st.and_then(access_label);
     let enabled = note.is_none();
@@ -969,7 +969,7 @@ fn power_rows<'a>(
 fn opt_row<'a>(
     p: &Profile,
     env: Envelope,
-    edit: Option<&'a (ValueKey, String)>,
+    edit: Option<&'a ValueEdit>,
     name: &'a str,
     o: Choice,
     unit: &'static str,
@@ -1025,7 +1025,7 @@ fn cpu_rows<'a>(
     p: &'a Profile,
     env: Envelope,
     st: &Status,
-    edit: Option<&'a (ValueKey, String)>,
+    edit: Option<&'a ValueEdit>,
 ) -> Element<'a, Message> {
     let caps = &st.capabilities;
     let locked = |s: Setting| st.locks.contains_key(&s);
@@ -1121,7 +1121,7 @@ fn gfx_rows<'a>(
     p: &'a Profile,
     env: Envelope,
     caps: &Capabilities,
-    edit: Option<&'a (ValueKey, String)>,
+    edit: Option<&'a ValueEdit>,
 ) -> Element<'a, Message> {
     let mut col = Column::new().spacing(18);
     if caps.gfx_clock {
