@@ -55,8 +55,6 @@ sudo tdpctl restart        # restart the service
 sudo tdpctl uninstall      # remove everything (asks first; --yes skips that)
 ```
 
-`tdp-gui` does the same from its Settings tab (**Repair**, **Restart**, **View logs**, **Uninstall**, **Re-detect hardware** and **Reset all settings**) and asks for your password through polkit. Its Status tab shows temperature, power usage, CPU clock and CPU usage, and its About tab shows the device, processor and credits.
-
 Hyprland, Sway, i3 and MangoWC don't run XDG autostart, so start `tdp-tray` from your compositor config (`exec-once = tdp-tray` on Hyprland).
 
 ## Configuration
@@ -103,22 +101,8 @@ temp_c = 90                  # temperature target (Tctl)
 | `temp_c`                                     | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                                                                    |
 | `vrm_current_a`, `vrm_max_current_a`         | Optional VDD current limits in amps; only sent when set.                                                                                                                      |
 
-Default profiles, for a U-class chip like the Ryzen 5 3500U:
-
-| Profile       | STAPM / slow / fast | Temp  | Notes                                |
-| ------------- | ------------------- | ----- | ------------------------------------ |
-| `eco`         | 6 / 6 / 8 W         | 70 °C | Used at 20 % battery and below       |
-| `silent`      | 8 / 8 / 10 W        | 80 °C | Quiet, longer battery life           |
-| `balanced`    | 15 / 15 / 20 W      | 90 °C | Stock-like for a 15 W chip           |
-| `performance` | 20 / 22 / 25 W      | 90 °C | Above stock                          |
-| `turbo`       | 25 / 25 / 30 W      | 90 °C | Well above stock; watch temperatures |
-
-The CPU class is read from `/proc/cpuinfo` and sets the allowed range for every profile. Desktop and unknown CPUs need `force = true`.
-
 | Class | Matches                                                                       | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
 | ----- | ----------------------------------------------------------------------------- | ------ | ------------ | -------- | --------------------- |
 | U     | `…U`, `…C`, other `Ryzen AI`, `Ryzen Z…` handhelds, Ryzen 200 (`Ryzen 7 260`) | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
 | H     | `…H`, `…HS`, `Ryzen AI Max`                                                   | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
 | HX    | `…HX`, `Ryzen AI 9 HX …`                                                      | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
-
-Ryzen 200 names have no suffix, so they all get the U envelope, including 35–54 W parts like the Ryzen 7 260. If your laptop is built for more, raise `stapm_max_w` and `fast_max_w` in `[envelope]`.
