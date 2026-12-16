@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-17
+
+### Added
+
+- `tdp-gui`: Brand icon and **Ryzen TDP Manager** title in the navigation bar
+  alongside icon-labelled, semibold tabs.
+- `tdp-gui`: Detected CPU and iGPU model names displayed in a frameless header
+  on the **Status** tab.
+
+### Changed
+
+- `tdp-gui`: Reworked the light theme with warm stone/paper surfaces, deeper
+  burnt-orange primary accents with improved WCAG AA contrast, and harmonized
+  built-in control styling.
+- `tdp-gui`: Replaced the boxed **Mode** card on the **Status** tab with a
+  single unified profile dropdown (`Auto (<Profile>)` / manual profiles) in
+  the header.
+- Replaced the app, desktop, and system tray icons with the new rounded-square
+  lightning emblem.
+
 ## [2.0.1] - 2026-12-17
 
 ### Added
@@ -259,7 +279,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.2
 [2.0.1]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.1
 [2.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.0
 [1.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v1.0.0

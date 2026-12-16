@@ -1,6 +1,6 @@
 # Maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
 pkgname=ryzen-power-manager
-pkgver=2.0.1
+pkgver=2.0.2
 pkgrel=1
 pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
