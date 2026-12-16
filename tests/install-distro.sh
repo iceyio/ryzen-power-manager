@@ -42,6 +42,7 @@ help=$(ryzenadj --help 2>&1 || true)
 grep -qi usage <<<"$help" || fail "ryzenadj --help printed: $help"
 grep -qx 'ExecStart=/usr/local/bin/tdpd' /etc/systemd/system/tdpd.service || fail "unit ExecStart"
 grep -qx 'ExecReload=/usr/local/bin/tdpctl reload' /etc/systemd/system/tdpd.service || fail "unit ExecReload"
+grep -qx 'ExecStart=/usr/local/bin/tdp-tray' /etc/systemd/user/tdp-tray.service || fail "tray unit ExecStart"
 for f in /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
   /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png; do
   [[ -f $f ]] || fail "$f missing"

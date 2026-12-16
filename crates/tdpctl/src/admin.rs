@@ -278,6 +278,8 @@ pub const TARBALL_FILES: &[&str] = &[
     "/etc/systemd/system/tdpd.service",
     "/etc/sysusers.d/ryzen-tdp-manager.conf",
     "/etc/xdg/autostart/tdp-tray.desktop",
+    "/etc/systemd/user/graphical-session.target.wants/tdp-tray.service",
+    "/etc/systemd/user/tdp-tray.service",
     "/usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png",
     "/usr/local/share/applications/tdp-gui.desktop",
     "/usr/local/bin/tdpctl",

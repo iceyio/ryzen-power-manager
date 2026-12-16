@@ -43,6 +43,7 @@ package() {
   install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-tdp-manager.conf"
   install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-tdp-manager/config.toml"
   install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
+  install -Dm644 packaging/tdp-tray.service "$pkgdir/usr/lib/systemd/user/tdp-tray.service"
   install -Dm644 packaging/tdp-gui.desktop -t "$pkgdir/usr/share/applications/"
   install -Dm644 packaging/io.github.isaiah76.ryzen-tdp-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
   install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"

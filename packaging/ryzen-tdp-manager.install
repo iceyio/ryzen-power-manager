@@ -1,4 +1,6 @@
 post_install() {
+  # The tray starts at login for every user; each can turn it off in tdp-gui.
+  systemctl --global enable tdp-tray.service
   cat <<'MSG'
 ==> ryzen-tdp-manager setup:
   1. Let your user control the daemon, then log out and back in:
@@ -16,5 +18,13 @@ MSG
 }
 
 post_upgrade() {
+  # Versions before 1.1.0 had no tray service.
+  if (($(vercmp "$2" 1.1.0) < 0)); then
+    systemctl --global enable tdp-tray.service
+  fi
   echo "==> Restart the daemon to use the new version: sudo systemctl restart tdpd.service"
+}
+
+pre_remove() {
+  systemctl --global disable tdp-tray.service
 }

@@ -56,7 +56,7 @@ sudo tdpctl restart        # restart the service
 sudo tdpctl uninstall      # remove everything (asks first; --yes skips that)
 ```
 
-Hyprland, Sway, i3 and MangoWC don't run XDG autostart, so start `tdp-tray` from your compositor config (`exec-once = tdp-tray` on Hyprland).
+The tray starts at login through the `tdp-tray.service` user unit, on desktops that start `graphical-session.target` (GNOME, KDE, and compositors run through uwsm or a session that starts that target). Turn it off for your account with Start at login in the GUI's Settings. Otherwise start `tdp-tray` from your compositor config (`exec-once = tdp-tray` on Hyprland).
 
 ## Configuration
 

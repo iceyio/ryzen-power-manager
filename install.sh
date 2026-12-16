@@ -147,6 +147,9 @@ install_tarball() {
   sudo install -Dm644 "$work/tdpd.service" /etc/systemd/system/tdpd.service
   sudo install -Dm644 "$dir/tdp.sysusers" /etc/sysusers.d/ryzen-tdp-manager.conf
   sudo install -Dm644 "$dir/tdp-tray.desktop" /etc/xdg/autostart/tdp-tray.desktop
+  sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdp-tray.service" >"$work/tdp-tray.service"
+  sudo install -Dm644 "$work/tdp-tray.service" /etc/systemd/user/tdp-tray.service
+  sudo systemctl --global enable tdp-tray.service
   sudo install -Dm644 "$dir/ryzen-tdp-manager.png" "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
   if [[ ! -e $CONFIG ]]; then
     sudo install -Dm644 "$dir/config.toml" "$CONFIG"
@@ -342,10 +345,12 @@ main() {
 
   start_service_if_supported
 
-  case ${XDG_CURRENT_DESKTOP:-} in
-  *KDE* | *GNOME* | *XFCE* | *LXQt* | *Cinnamon* | *MATE* | *Budgie*) ;;
-  *) warn "Your desktop may ignore XDG autostart: add 'tdp-tray' to its startup (see the README)." ;;
-  esac
+  if [[ $(systemctl --user is-active graphical-session.target 2>/dev/null) != active ]]; then
+    case ${XDG_CURRENT_DESKTOP:-} in
+    *KDE* | *GNOME* | *XFCE* | *LXQt* | *Cinnamon* | *MATE* | *Budgie*) ;;
+    *) warn "Your desktop may not start the tray at login: add 'tdp-tray' to its startup (see the README)." ;;
+    esac
+  fi
 
   say "Done. Check it with: tdpctl status"
   [[ -z $need_relogin ]] || warn "Log out and back in so your 'tdp' group membership applies."

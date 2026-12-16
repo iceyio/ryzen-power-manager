@@ -2,7 +2,7 @@
 
 use crate::about;
 use crate::actions::{check_label, state_label};
-use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab};
+use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab, ValueKey};
 use crate::edit::{self, Field, Opt as Choice};
 use crate::prefs::ThemePref;
 use crate::widgets::{
@@ -749,10 +749,11 @@ fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Ele
         })));
     }
     let st = app.status.as_ref().ok();
+    let edit = app.value_edit.as_ref();
     col.push(match (current, st) {
-        (Section::Cpu, Some(st)) => cpu_rows(p, env, st),
-        (Section::Graphics, Some(st)) => gfx_rows(p, env, &st.capabilities),
-        _ => power_rows(p, env, st),
+        (Section::Cpu, Some(st)) => cpu_rows(p, env, st, edit),
+        (Section::Graphics, Some(st)) => gfx_rows(p, env, &st.capabilities, edit),
+        _ => power_rows(p, env, st, edit),
     })
     .into()
 }
@@ -832,14 +833,44 @@ fn section_note(note: Option<String>) -> Option<Element<'static, Message>> {
 fn setting_row<'a>(
     label: Element<'a, Message>,
     control: Element<'a, Message>,
-    value: String,
+    value: Element<'a, Message>,
 ) -> Element<'a, Message> {
     row![
         container(label).width(190),
         control,
-        text(value).width(80).align_x(Alignment::End)
+        container(value).width(100).align_x(Alignment::End)
     ]
     .spacing(14)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn plain_value<'a>(s: impl Into<String>) -> Element<'a, Message> {
+    text(s.into()).into()
+}
+
+/// A number you can type, applied on Enter; `shown` is the current value
+/// without its unit.
+fn value_box<'a>(
+    edit: Option<&'a (ValueKey, String)>,
+    key: ValueKey,
+    shown: String,
+    unit: &'static str,
+) -> Element<'a, Message> {
+    let current = match edit {
+        Some((k, t)) if *k == key => t.clone(),
+        _ => shown,
+    };
+    row![
+        text_input("", &current)
+            .on_input(move |t| Message::ValueText(key, t))
+            .on_submit(Message::ValueCommit)
+            .width(58)
+            .padding([3, 6])
+            .align_x(Alignment::End),
+        text(unit).width(34)
+    ]
+    .spacing(6)
     .align_y(Alignment::Center)
     .into()
 }
@@ -866,7 +897,12 @@ fn still_slider(range: &RangeInclusive<i64>, v: i64) -> Element<'static, Message
 }
 
 #[expect(clippy::cast_precision_loss, reason = "watts are small")]
-fn power_rows<'a>(p: &'a Profile, env: Envelope, st: Option<&Status>) -> Element<'a, Message> {
+fn power_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    st: Option<&Status>,
+    edit: Option<&'a (ValueKey, String)>,
+) -> Element<'a, Message> {
     let note = st.and_then(access_label);
     let enabled = note.is_none();
     let mut col = Column::new().spacing(18);
@@ -899,11 +935,12 @@ fn power_rows<'a>(p: &'a Profile, env: Envelope, st: Option<&Status>) -> Element
                 i64::from(v),
             )
         };
-        col = col.push(setting_row(
-            label(name, enabled),
-            control,
-            format!("{v} {unit}"),
-        ));
+        let value = if enabled {
+            value_box(edit, ValueKey::Field(f), v.to_string(), unit)
+        } else {
+            plain_value(format!("{v} {unit}"))
+        };
+        col = col.push(setting_row(label(name, enabled), control, value));
     }
     let caps = st.map(|s| &s.capabilities);
     for (name, o, unit, shown) in [
@@ -921,7 +958,7 @@ fn power_rows<'a>(p: &'a Profile, env: Envelope, st: Option<&Status>) -> Element
         ),
     ] {
         if shown {
-            col = col.push(opt_row(p, env, name, o, unit, enabled));
+            col = col.push(opt_row(p, env, edit, name, o, unit, enabled));
         }
     }
     col.into()
@@ -932,9 +969,10 @@ fn power_rows<'a>(p: &'a Profile, env: Envelope, st: Option<&Status>) -> Element
 fn opt_row<'a>(
     p: &Profile,
     env: Envelope,
+    edit: Option<&'a (ValueKey, String)>,
     name: &'a str,
     o: Choice,
-    unit: &str,
+    unit: &'static str,
     enabled: bool,
 ) -> Element<'a, Message> {
     let range = edit::opt_range(o, &env);
@@ -950,24 +988,24 @@ fn opt_row<'a>(
     let head = row![toggle, label(name, enabled)]
         .spacing(10)
         .align_y(Alignment::Center);
-    let (control, shown): (Element<'a, Message>, String) = match value {
+    let (control, shown): (Element<'a, Message>, Element<'a, Message>) = match value {
         Some(v) if enabled => (
             slider(range, v, move |v| Message::SetOpt(o, Some(v))).into(),
-            format!("{v} {unit}"),
+            value_box(edit, ValueKey::Opt(o), v.to_string(), unit),
         ),
         Some(v) => (
             still_slider(
                 &(i64::from(*range.start())..=i64::from(*range.end())),
                 i64::from(v),
             ),
-            format!("{v} {unit}"),
+            plain_value(format!("{v} {unit}")),
         ),
         None => (
             still_slider(
                 &(i64::from(*range.start())..=i64::from(*range.end())),
                 i64::from(start),
             ),
-            "Not set".into(),
+            plain_value("Not set"),
         ),
     };
     setting_row(head.into(), control, shown)
@@ -983,7 +1021,12 @@ fn choice_opts(values: &[String]) -> Vec<Opt<String>> {
         .collect()
 }
 
-fn cpu_rows<'a>(p: &'a Profile, env: Envelope, st: &Status) -> Element<'a, Message> {
+fn cpu_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    st: &Status,
+    edit: Option<&'a (ValueKey, String)>,
+) -> Element<'a, Message> {
     let caps = &st.capabilities;
     let locked = |s: Setting| st.locks.contains_key(&s);
     let mut col = Column::new().spacing(18);
@@ -1030,7 +1073,7 @@ fn cpu_rows<'a>(p: &'a Profile, env: Envelope, st: &Status) -> Element<'a, Messa
         col = col.push(setting_row(
             label(name, !locked(setting)),
             control,
-            String::new(),
+            plain_value(""),
         ));
     }
     if caps.cpu.boost {
@@ -1041,7 +1084,7 @@ fn cpu_rows<'a>(p: &'a Profile, env: Envelope, st: &Status) -> Element<'a, Messa
         col = col.push(setting_row(
             label("CPU boost", enabled),
             toggle.into(),
-            value.into(),
+            plain_value(value),
         ));
     }
     if let Some((lo, hi)) = caps.cpu.clock_mhz {
@@ -1054,8 +1097,13 @@ fn cpu_rows<'a>(p: &'a Profile, env: Envelope, st: &Status) -> Element<'a, Messa
         } else {
             still_slider(&(i64::from(lo)..=i64::from(hi)), i64::from(mhz))
         };
-        let ghz = format!("{:.1} GHz", f64::from(mhz) / 1000.0);
-        col = col.push(setting_row(label("Max CPU clock", enabled), control, ghz));
+        let ghz = format!("{:.1}", f64::from(mhz) / 1000.0);
+        let value = if enabled {
+            value_box(edit, ValueKey::MaxClock, ghz, "GHz")
+        } else {
+            plain_value(format!("{ghz} GHz"))
+        };
+        col = col.push(setting_row(label("Max CPU clock", enabled), control, value));
     }
     if caps.undervolt {
         let n = p.undervolt.unwrap_or(0).clamp(env.undervolt_min, 0);
@@ -1063,19 +1111,25 @@ fn cpu_rows<'a>(p: &'a Profile, env: Envelope, st: &Status) -> Element<'a, Messa
         col = col.push(setting_row(
             label("Undervolt", true),
             control,
-            undervolt_text(n),
+            value_box(edit, ValueKey::Undervolt, undervolt_text(n), ""),
         ));
     }
     col.into()
 }
 
-fn gfx_rows<'a>(p: &'a Profile, env: Envelope, caps: &Capabilities) -> Element<'a, Message> {
+fn gfx_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    caps: &Capabilities,
+    edit: Option<&'a (ValueKey, String)>,
+) -> Element<'a, Message> {
     let mut col = Column::new().spacing(18);
     if caps.gfx_clock {
         col = col
             .push(opt_row(
                 p,
                 env,
+                edit,
                 "Min graphics clock",
                 Choice::GfxMin,
                 "MHz",
@@ -1084,6 +1138,7 @@ fn gfx_rows<'a>(p: &'a Profile, env: Envelope, caps: &Capabilities) -> Element<'
             .push(opt_row(
                 p,
                 env,
+                edit,
                 "Max graphics clock",
                 Choice::GfxMax,
                 "MHz",
@@ -1135,6 +1190,26 @@ fn settings(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+fn theme_row(app: &App) -> Element<'_, Message> {
+    let seg = |label: &'static str, t: ThemePref| {
+        button(label)
+            .padding([5, 14])
+            .style(if app.prefs.theme == t {
+                primary_button
+            } else {
+                secondary_button
+            })
+            .on_press(Message::SetTheme(t))
+    };
+    row![
+        seg("System", ThemePref::System),
+        seg("Light", ThemePref::Light),
+        seg("Dark", ThemePref::Dark)
+    ]
+    .spacing(6)
+    .into()
+}
+
 fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
     let field = |label: &'static str, control: Element<'a, Message>| -> Element<'a, Message> {
         if narrow {
@@ -1150,23 +1225,13 @@ fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
                 .into()
         }
     };
-    let seg = |label: &'static str, t: ThemePref| {
-        button(label)
-            .padding([5, 14])
-            .style(if app.prefs.theme == t {
-                primary_button
-            } else {
-                secondary_button
-            })
-            .on_press(Message::SetTheme(t))
-    };
-    let theme = row![
-        seg("System", ThemePref::System),
-        seg("Light", ThemePref::Light),
-        seg("Dark", ThemePref::Dark)
-    ]
-    .spacing(6);
-    let mut general = vec![field("Theme", theme.into())];
+    let theme = theme_row(app);
+    let start_at_login = toggler(app.autostart.unwrap_or(false))
+        .on_toggle_maybe(app.autostart.map(|_| Message::SetAutostart));
+    let mut general = vec![
+        field("Theme", theme),
+        field("Start at login", start_at_login.into()),
+    ];
     let mut power_card = None;
     if let Some(cfg) = app.config() {
         let d = &cfg.daemon;

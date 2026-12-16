@@ -17,7 +17,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dir=$stage/$name
 install -Dm755 target/$target/release/{tdpd,tdpctl,tdp-tray} -t "$dir/bin/"
-install -Dm644 packaging/{tdpd.service,tdp.sysusers,config.toml,tdp-tray.desktop} -t "$dir/"
+install -Dm644 packaging/{tdpd.service,tdp-tray.service,tdp.sysusers,config.toml,tdp-tray.desktop} -t "$dir/"
 install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png README.md LICENSE-MIT LICENSE-APACHE -t "$dir/"
 
 mkdir -p "$out"

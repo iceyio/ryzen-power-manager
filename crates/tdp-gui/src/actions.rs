@@ -142,6 +142,73 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
     }
 }
 
+const TRAY_UNIT: &str = "tdp-tray.service";
+
+/// Written to the user's autostart folder to keep desktops that run
+/// `/etc/xdg/autostart` from starting the tray once the user turned it off.
+pub const AUTOSTART_OVERRIDE: &str =
+    "[Desktop Entry]\nType=Application\nName=Ryzen TDP Manager\nHidden=true\n";
+
+/// `systemctl --user is-enabled` output: the tray starts at login.
+pub fn autostart_on(is_enabled_stdout: &str) -> bool {
+    is_enabled_stdout.trim() == "enabled"
+}
+
+fn autostart_override_path() -> Option<std::path::PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    Some(config.join("autostart/tdp-tray.desktop"))
+}
+
+/// Blocking: whether the tray starts at login. `None` when the user
+/// service manager can't be asked.
+pub fn read_autostart() -> Option<bool> {
+    stdout_of(Command::new("systemctl").args(["--user", "is-enabled", TRAY_UNIT]))
+        .map(|out| autostart_on(&out))
+}
+
+fn user_systemctl(args: &[&str]) -> Result<(), String> {
+    let out = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .arg(TRAY_UNIT)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Blocking: turns starting the tray at login on or off for this user,
+/// for the systemd user service and for XDG autostart.
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let path = autostart_override_path();
+    if on {
+        user_systemctl(&["unmask"])?;
+        user_systemctl(&["enable"])?;
+        if let Some(p) = path
+            && std::fs::read_to_string(&p).is_ok_and(|t| t == AUTOSTART_OVERRIDE)
+        {
+            std::fs::remove_file(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+        }
+    } else {
+        user_systemctl(&["disable"])?;
+        user_systemctl(&["mask"])?;
+        if let Some(p) = path {
+            let write = || -> std::io::Result<()> {
+                std::fs::create_dir_all(p.parent().unwrap_or(Path::new("/")))?;
+                std::fs::write(&p, AUTOSTART_OVERRIDE)
+            };
+            write().map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Starts `tdp-tray` if it is installed next to `tdp-gui` and not already running.
 pub fn ensure_tray() {
     use std::os::unix::process::CommandExt;
@@ -253,6 +320,15 @@ mod tests {
         assert_eq!(service_state("active\n"), "Running");
         assert_eq!(service_state("failed\n"), "Failed");
         assert_eq!(service_state("inactive\n"), "Stopped");
+    }
+
+    #[test]
+    fn autostart_reads_systemctl_answer() {
+        assert!(autostart_on("enabled\n"));
+        assert!(!autostart_on("masked\n"));
+        assert!(!autostart_on("disabled\n"));
+        assert!(!autostart_on(""));
+        assert!(AUTOSTART_OVERRIDE.contains("Hidden=true"));
     }
 
     #[test]
