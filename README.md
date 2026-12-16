@@ -2,7 +2,7 @@
 
 # ryzen-tdp-manager
 
-**Automated TDP and thermal limit manager for AMD Ryzen mobile APUs on Linux.**
+**Power, thermal and CPU tuning for AMD Ryzen mobile APUs on Linux.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/isaiah76/ryzen-tdp-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/isaiah76/ryzen-tdp-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/isaiah76/ryzen-tdp-manager?style=flat-square&label=release)](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest)
@@ -18,7 +18,7 @@
 
 ---
 
-A small daemon that sets power and temperature limits on AMD Ryzen laptop chips through `ryzenadj`. You pick a profile from the CLI or the tray, and it gets applied again after sleep, when you plug in or unplug the charger, and when the firmware resets the limits on its own. Each profile is checked against what your CPU class can safely take.
+A small daemon that tunes AMD Ryzen laptop chips on Linux. Each profile sets power and temperature limits through `ryzenadj`, and can also set graphics clocks, undervolt, CPU governor, boost, energy preference, power mode and the highest CPU clock. You pick a profile from the GUI, the tray or the CLI, and it gets applied again after sleep, when you plug in or unplug the charger, and when the firmware resets the limits on its own. Each profile is checked against what your CPU class can safely take, and settings that another power tool such as TLP manages are left alone.
 
 ## Install
 
@@ -123,33 +123,3 @@ temp_c = 90                  # temperature target (Tctl)
 | `skin_temp_c`                                | Surface temperature limit in °C (35 up to the temperature ceiling).                                                                                                           |
 | `apu_power_w`                                | APU power limit in watts, on laptops with an AMD graphics card.                                                                                                               |
 | `allow_undervolt`, `undervolt_min`           | `allow_undervolt` turns the `undervolt` key on. `undervolt_min` in `[envelope]` sets how deep it may go (default -30, never below -50). Too much undervolt makes the system unstable. |
-
-The CPU, graphics and undervolt keys are all optional. A key that is left out isn't touched, so the machine keeps whatever it had. Saving from `tdp-gui` fills the CPU settings with the machine's own values, the ones it had before `tdpd` first changed them. A value your machine doesn't offer is skipped and shown in `tdpctl status`. In `tdp-gui`, the graphics clocks, surface temperature and APU power have a toggle; off means **Not set**. Rows your machine can't use are hidden.
-
-### Other power tools
-
-When another power tool is running, the settings it manages are left alone, shown as **Managed by** that tool in `tdp-gui`, and listed under `Locked:` in `tdpctl status`. Power limits always apply.
-
-| Tool                                      | Settings left alone                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| TLP                                       | Only the ones its config sets: `governor`, `boost`, `energy_pref`, `max_clock_mhz`, `power_mode`       |
-| power-profiles-daemon, tuned-ppd          | `power_mode`, `energy_pref`, `governor`, `boost`                                                       |
-| asusd                                     | `power_mode`, `energy_pref`                                                                            |
-| cpupower                                  | `governor`, `max_clock_mhz`                                                                            |
-| tuned, auto-cpufreq, system76-power       | All five CPU settings                                                                                  |
-
-### Power limits
-
-Power limits, graphics clocks, undervolt, surface temperature and APU power go through `ryzenadj`. `tdpd` runs it even when access isn't set up, because many chips take the limits without it. When that fails, or Secure Boot blocks it, the CPU settings still apply and the rest waits. `tdp-gui` greys out the Power section with one of these labels:
-
-| Label                      | What to do                                                                                                                                   |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Run Repair to enable**   | Run **Repair** in `tdp-gui` or `sudo tdpctl repair`. It adds `iomem=relaxed` to the boot loader (GRUB or grubby) after asking, then restart. On other boot loaders, add it yourself. |
-| **Restart to enable**      | `iomem=relaxed` is set for the next boot. Restart.                                                                                           |
-| **Blocked by Secure Boot** | Secure Boot blocks `iomem=relaxed`. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.                  |
-
-| Class | Matches                                                                       | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
-| ----- | ----------------------------------------------------------------------------- | ------ | ------------ | -------- | --------------------- |
-| U     | `…U`, `…C`, other `Ryzen AI`, `Ryzen Z…` handhelds, Ryzen 200 (`Ryzen 7 260`) | 6–25 W | 30 W         | 60–95 °C | 70 / 20 A             |
-| H     | `…H`, `…HS`, `Ryzen AI Max`                                                   | 6–45 W | 54 W         | 60–95 °C | 120 / 30 A            |
-| HX    | `…HX`, `Ryzen AI 9 HX …`                                                      | 6–55 W | 75 W         | 60–95 °C | 160 / 40 A            |
