@@ -1,11 +1,11 @@
 //! Backends that apply limits. The real one runs `ryzenadj` directly (argv
 //! only, never through a shell).
 
+use crate::process::{RunError, output_with_timeout};
 use crate::ryzenadj::{Info, parse_info};
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// How long one ryzenadj call may take before it is killed.
 pub const RYZENADJ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,53 +51,18 @@ impl Ryzenadj {
     }
 
     fn run(&self, args: &[String]) -> Result<String, BackendError> {
-        let mut child = Command::new(&self.path)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|source| BackendError::Spawn {
-                path: self.path.clone(),
-                source,
-            })?;
-        // Drain both pipes on threads so a chatty child cannot block on a full pipe.
-        let drain = |pipe: Option<Box<dyn Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                if let Some(mut p) = pipe {
-                    let _ = p.read_to_end(&mut buf);
-                }
-                buf
-            })
-        };
-        let out_thread = drain(child.stdout.take().map(|p| Box::new(p) as _));
-        let err_thread = drain(child.stderr.take().map(|p| Box::new(p) as _));
-
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    // Reap in the background: a process stuck in the kernel may
-                    // not exit right away, and the daemon must not wait for it.
-                    std::thread::spawn(move || child.wait());
-                    return Err(BackendError::Timeout(self.timeout));
-                }
-                Err(source) => {
-                    return Err(BackendError::Spawn {
-                        path: self.path.clone(),
-                        source,
-                    });
-                }
-            }
-        };
-        let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
-        let stderr_bytes = err_thread.join().unwrap_or_default();
+        let out = output_with_timeout(Command::new(&self.path).args(args), self.timeout).map_err(
+            |e| match e {
+                RunError::Timeout(t) => BackendError::Timeout(t),
+                RunError::Io(source) => BackendError::Spawn {
+                    path: self.path.clone(),
+                    source,
+                },
+            },
+        )?;
+        let status = out.status;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr_bytes = out.stderr;
         if !status.success() {
             let stderr = String::from_utf8_lossy(&stderr_bytes);
             // ryzenadj prints some errors on stdout.
@@ -159,6 +124,7 @@ fn tail(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn missing_binary_is_a_spawn_error() {

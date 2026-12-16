@@ -1,4 +1,5 @@
-//! Single-instance locking and user-process signaling helpers.
+//! Single-instance locking, user-process signaling, and running a command
+//! with a timeout.
 
 use std::ffi::OsStr;
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -116,9 +117,92 @@ pub fn stop_user_process(name: &str) {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("did not finish within {} s and was killed", .0.as_secs())]
+    Timeout(std::time::Duration),
+}
+
+/// Runs `cmd` with stdin closed and stdout/stderr captured, killing it after
+/// `timeout`. A non-zero exit is not an error; check `Output::status`.
+pub fn output_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, RunError> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Drain both pipes on threads so a chatty child cannot block on a full pipe.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out_thread = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err_thread = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            // Reap in the background: a process stuck in the kernel may not
+            // exit right away, and the caller must not wait for it.
+            std::thread::spawn(move || child.wait());
+            return Err(RunError::Timeout(timeout));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_thread.join().unwrap_or_default(),
+        stderr: err_thread.join().unwrap_or_default(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_with_timeout_kills_hung_command() {
+        let start = std::time::Instant::now();
+        let err = output_with_timeout(
+            std::process::Command::new("sleep").arg("5"),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RunError::Timeout(_)), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn output_with_timeout_captures_output() {
+        let out = output_with_timeout(
+            std::process::Command::new("echo").arg("hi"),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"hi\n");
+        let err = output_with_timeout(
+            &mut std::process::Command::new("/nonexistent/x"),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RunError::Io(_)), "{err}");
+    }
 
     #[test]
     fn lock_path_prefers_runtime_dir_then_tmp() {

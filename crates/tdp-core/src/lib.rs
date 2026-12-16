@@ -14,6 +14,7 @@ pub mod cpufreq;
 pub mod envelope;
 pub mod health;
 pub mod ipc;
+pub mod locks;
 pub mod mode;
 pub mod power;
 pub mod process;
