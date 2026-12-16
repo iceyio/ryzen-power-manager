@@ -27,11 +27,15 @@ const PLACEHOLDERS: &[&str] = &[
     "System Product Name",
     "To Be Filled By O.E.M.",
     "Default string",
+    "System manufacturer",
+    "OEM",
+    "O.E.M.",
+    "Not Available",
 ];
 
 fn real(v: &str) -> Option<&str> {
     let v = v.trim();
-    (!PLACEHOLDERS.contains(&v)).then_some(v)
+    (!PLACEHOLDERS.iter().any(|p| p.eq_ignore_ascii_case(v))).then_some(v)
 }
 
 /// "Vendor model" from the DMI fields.
@@ -170,6 +174,14 @@ mod tests {
 
     #[test]
     fn device_name_skips_placeholders() {
+        assert_eq!(
+            device_name("System manufacturer", "System Product Name", "System Version"),
+            None
+        );
+        assert_eq!(
+            device_name("To be filled by O.E.M.", "to be filled by o.e.m.", ""),
+            None
+        );
         assert_eq!(
             device_name("To Be Filled By O.E.M.", "To Be Filled By O.E.M.", ""),
             None
