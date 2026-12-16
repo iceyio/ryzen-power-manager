@@ -127,7 +127,8 @@ pub fn status(s: &Status, with_info: bool, now: u64, profile: Option<&Profile>) 
     if !s.locks.is_empty() {
         let _ = writeln!(o, "Locked:    {}", locked_text(&s.locks));
     }
-    if let Some(why) = s.power_access.and_then(access_label) {
+    let why = s.power_access.filter(|_| s.limits_unavailable());
+    if let Some(why) = why.and_then(access_label) {
         let _ = writeln!(o, "Power limits: unavailable ({why})");
     }
     if s.apply_pending {
@@ -293,6 +294,20 @@ mod tests {
         ] {
             assert!(!text.contains(no), "{no}\n{text}");
         }
+    }
+
+    #[test]
+    fn power_limits_line_only_when_not_applied() {
+        let mut s = sample();
+        s.power_access = Some(PowerAccess::NotSetUp);
+        let text = status(&s, false, 112, None);
+        assert!(!text.contains("Power limits"), "limits applied\n{text}");
+        s.last_apply.as_mut().unwrap().error = Some("boom".into());
+        let text = status(&s, false, 112, None);
+        assert!(
+            text.contains("Power limits: unavailable (Run Repair to enable)"),
+            "{text}"
+        );
     }
 
     #[test]

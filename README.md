@@ -140,7 +140,7 @@ When another power tool is running, the settings it manages are left alone, show
 
 ### Power limits
 
-Power limits, graphics clocks, undervolt, surface temperature and APU power go through `ryzenadj`. When it can't reach the chip, the CPU settings still apply and the rest waits. `tdp-gui` greys out the Power section with one of these labels:
+Power limits, graphics clocks, undervolt, surface temperature and APU power go through `ryzenadj`. `tdpd` runs it even when access isn't set up, because many chips take the limits without it. When that fails, or Secure Boot blocks it, the CPU settings still apply and the rest waits. `tdp-gui` greys out the Power section with one of these labels:
 
 | Label                      | What to do                                                                                                                                   |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

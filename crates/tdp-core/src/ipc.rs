@@ -99,6 +99,25 @@ pub struct Status {
     pub power_access: Option<PowerAccess>,
 }
 
+impl Status {
+    /// Whether the last limits call worked; `None` before the first apply.
+    pub fn limits_ok(&self) -> Option<bool> {
+        self.last_apply.as_ref().map(|a| a.error.is_none())
+    }
+
+    /// The power limits are not applied for lack of access: Secure Boot
+    /// blocks them, or the limits call failed without access.
+    pub fn limits_unavailable(&self) -> bool {
+        match self.power_access {
+            Some(PowerAccess::SecureBoot) => true,
+            Some(PowerAccess::Available) | None => false,
+            Some(PowerAccess::NotSetUp | PowerAccess::RestartPending) => {
+                self.limits_ok() == Some(false)
+            }
+        }
+    }
+}
+
 /// Which of the new settings this machine can use.
 // Independent yes/no facts, one per ryzenadj feature.
 #[allow(clippy::struct_excessive_bools)]
@@ -303,6 +322,31 @@ mod tests {
             serde_json::from_str::<Response>(&json).unwrap(),
             Response::Status(s)
         );
+    }
+
+    #[test]
+    fn limits_unavailable_rule() {
+        let mut s = sample_status();
+        let set = |s: &mut Status, a, err: Option<&str>| {
+            s.power_access = a;
+            s.last_apply.as_mut().unwrap().error = err.map(Into::into);
+        };
+        set(&mut s, Some(PowerAccess::SecureBoot), None);
+        assert!(s.limits_unavailable());
+        set(&mut s, Some(PowerAccess::NotSetUp), None);
+        assert!(!s.limits_unavailable());
+        assert_eq!(s.limits_ok(), Some(true));
+        set(&mut s, Some(PowerAccess::NotSetUp), Some("boom"));
+        assert!(s.limits_unavailable());
+        assert_eq!(s.limits_ok(), Some(false));
+        set(&mut s, Some(PowerAccess::RestartPending), Some("boom"));
+        assert!(s.limits_unavailable());
+        set(&mut s, Some(PowerAccess::Available), Some("boom"));
+        assert!(!s.limits_unavailable(), "a plain failure, not access");
+        set(&mut s, None, Some("boom"));
+        assert!(!s.limits_unavailable());
+        s.last_apply = None;
+        assert_eq!(s.limits_ok(), None);
     }
 
     fn sample_status() -> Status {

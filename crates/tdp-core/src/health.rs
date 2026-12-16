@@ -77,6 +77,9 @@ pub struct Facts {
     pub info_error: Option<Option<String>>,
     /// From the daemon's status; `None` when the service is down.
     pub power_access: Option<PowerAccess>,
+    /// Whether the last limits call worked, from the daemon's status; `None`
+    /// when the service is down or has not applied yet.
+    pub limits_ok: Option<bool>,
     /// grubby, or GRUB with a tool to regenerate its config (see [`boot_tool`]).
     pub boot_tool: bool,
 }
@@ -106,6 +109,10 @@ pub fn evaluate(f: &Facts) -> Vec<(Check, State)> {
         (Check::RyzenadjInstalled, ok(f.ryzenadj_found)),
         match f.power_access {
             Some(PowerAccess::Available) => (Check::PowerAccess, State::Ok),
+            // ryzenadj sets limits without /dev/mem on many chips.
+            Some(PowerAccess::NotSetUp) if f.limits_ok == Some(true) => {
+                (Check::PowerAccess, State::Ok)
+            }
             Some(PowerAccess::RestartPending) => (Check::PowerAccess, State::NeedsRestart),
             Some(PowerAccess::SecureBoot) => (Check::SecureBoot, State::Problem),
             Some(PowerAccess::NotSetUp) if f.boot_tool => (Check::PowerAccess, State::Problem),
@@ -115,13 +122,20 @@ pub fn evaluate(f: &Facts) -> Vec<(Check, State)> {
         (
             Check::PowerTable,
             match &f.info_error {
-                Some(e) if f.ryzenadj_found && f.power_access == Some(PowerAccess::Available) => {
-                    ok(e.is_none())
-                }
+                Some(e) if f.ryzenadj_found && limits_work(f) => ok(e.is_none()),
                 _ => State::Skipped,
             },
         ),
     ]
+}
+
+/// Access is there, or the limits apply without it.
+fn limits_work(f: &Facts) -> bool {
+    match f.power_access {
+        Some(PowerAccess::Available) => true,
+        Some(PowerAccess::NotSetUp) => f.limits_ok == Some(true),
+        _ => false,
+    }
 }
 
 /// The problems `tdpctl repair` can fix, in check order.
@@ -267,6 +281,7 @@ mod tests {
             ryzenadj_found: true,
             info_error: Some(None),
             power_access: Some(PowerAccess::Available),
+            limits_ok: Some(true),
             boot_tool: true,
         }
     }
@@ -317,6 +332,7 @@ mod tests {
             let r = evaluate(&Facts {
                 power_access: access,
                 boot_tool,
+                limits_ok: None,
                 ..good()
             });
             let rows: Vec<_> = r
@@ -349,10 +365,54 @@ mod tests {
         assert_eq!(row(None, true).0, (Check::PowerAccess, State::Skipped));
         let r = evaluate(&Facts {
             power_access: Some(not),
+            limits_ok: Some(false),
             ..good()
         });
         assert_eq!(problems(&r), [Check::PowerAccess]);
         assert!(!Check::SecureBoot.fixable() && !Check::BootLoader.fixable());
+    }
+
+    #[test]
+    fn not_set_up_with_working_limits_is_ok() {
+        let not = Some(PowerAccess::NotSetUp);
+        let r = evaluate(&Facts {
+            power_access: not,
+            limits_ok: Some(true),
+            ..good()
+        });
+        assert_eq!(state(&r, Check::PowerAccess), State::Ok);
+        assert_eq!(state(&r, Check::PowerTable), State::Ok);
+        assert_eq!(problems(&r), []);
+        let r = evaluate(&Facts {
+            power_access: not,
+            limits_ok: Some(true),
+            info_error: Some(Some("needs /dev/mem".into())),
+            ..good()
+        });
+        assert_eq!(state(&r, Check::PowerTable), State::Problem);
+        assert_eq!(problems(&r), [], "nothing to fix");
+        for limits_ok in [Some(false), None] {
+            let r = evaluate(&Facts {
+                power_access: not,
+                limits_ok,
+                ..good()
+            });
+            assert_eq!(state(&r, Check::PowerAccess), State::Problem);
+            assert_eq!(problems(&r), [Check::PowerAccess]);
+            let r = evaluate(&Facts {
+                power_access: not,
+                limits_ok,
+                boot_tool: false,
+                ..good()
+            });
+            assert_eq!(state(&r, Check::BootLoader), State::Problem);
+        }
+        let r = evaluate(&Facts {
+            power_access: Some(PowerAccess::SecureBoot),
+            limits_ok: Some(true),
+            ..good()
+        });
+        assert_eq!(state(&r, Check::SecureBoot), State::Problem);
     }
 
     #[test]

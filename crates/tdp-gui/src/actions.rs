@@ -134,6 +134,7 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
         ryzenadj_found: health::find_in_path(tdp_core::DEFAULT_RYZENADJ, &path).is_some(),
         info_error: status.map(|s| s.info_error.clone()),
         power_access: status.and_then(|s| s.power_access),
+        limits_ok: status.and_then(Status::limits_ok),
         boot_tool: health::boot_tool(Path::new("/"), &health::with_system_dirs(&path)),
     }
 }

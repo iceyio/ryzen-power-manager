@@ -435,11 +435,7 @@ fn status(app: &App) -> Element<'_, Message> {
         }
         let problem = match &app.status {
             Err(e) => Some(e.clone()),
-            Ok(s) => s
-                .last_apply
-                .as_ref()
-                .and_then(|a| a.error.as_ref())
-                .map(|e| format!("Applying the profile failed: {e}")),
+            Ok(s) => apply_problem(s),
         };
         if let Some(p) = problem {
             col = col.push(card(text(p)).width(Length::Fill));
@@ -753,14 +749,28 @@ fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Ele
     .into()
 }
 
-/// Shown at the right of the Power section when ryzenadj can't be used.
-pub fn access_label(a: PowerAccess) -> Option<&'static str> {
-    match a {
+/// Shown at the right of the Power section when the limits are not applied
+/// for lack of access.
+pub fn access_label(s: &Status) -> Option<&'static str> {
+    if !s.limits_unavailable() {
+        return None;
+    }
+    match s.power_access? {
         PowerAccess::Available => None,
         PowerAccess::SecureBoot => Some("Blocked by Secure Boot"),
         PowerAccess::RestartPending => Some("Restart to enable"),
         PowerAccess::NotSetUp => Some("Run Repair to enable"),
     }
+}
+
+/// The Status tab's failed-apply card; a failure for lack of access is
+/// explained by the Power section's label instead.
+pub fn apply_problem(s: &Status) -> Option<String> {
+    if s.limits_unavailable() {
+        return None;
+    }
+    let e = s.last_apply.as_ref()?.error.as_ref()?;
+    Some(format!("Applying the profile failed: {e}"))
 }
 
 /// The editor's sections that have at least one row on this machine.
@@ -849,10 +859,10 @@ fn still_slider(range: &RangeInclusive<i64>, v: i64) -> Element<'static, Message
 
 #[expect(clippy::cast_precision_loss, reason = "watts are small")]
 fn power_rows<'a>(p: &'a Profile, env: Envelope, st: Option<&Status>) -> Element<'a, Message> {
-    let access = st.and_then(|s| s.power_access);
-    let enabled = access.is_none_or(|a| a == PowerAccess::Available);
+    let note = st.and_then(access_label);
+    let enabled = note.is_none();
     let mut col = Column::new().spacing(18);
-    if let Some(note) = section_note(access.and_then(access_label).map(String::from)) {
+    if let Some(note) = section_note(note.map(String::from)) {
         col = col.push(note);
     }
     col = col.push(
@@ -1445,19 +1455,33 @@ mod tests {
 
     #[test]
     fn access_labels() {
+        let with = |a, err: Option<&str>| {
+            let mut s = status(false, &[], &[]);
+            s.power_access = Some(a);
+            s.last_apply = Some(tdp_core::ipc::ApplyRecord {
+                error: err.map(Into::into),
+                ..Default::default()
+            });
+            s
+        };
+        let sb = with(PowerAccess::SecureBoot, None);
+        assert_eq!(access_label(&sb), Some("Blocked by Secure Boot"));
+        let failed = with(PowerAccess::RestartPending, Some("boom"));
+        assert_eq!(access_label(&failed), Some("Restart to enable"));
+        assert_eq!(apply_problem(&failed), None, "the label explains it");
+        let failed = with(PowerAccess::NotSetUp, Some("boom"));
+        assert_eq!(access_label(&failed), Some("Run Repair to enable"));
+        assert_eq!(apply_problem(&failed), None);
+        // Limits that apply without access need no label.
+        let works = with(PowerAccess::NotSetUp, None);
+        assert_eq!(access_label(&works), None);
+        assert_eq!(apply_problem(&works), None);
+        let plain = with(PowerAccess::Available, Some("boom"));
+        assert_eq!(access_label(&plain), None);
         assert_eq!(
-            access_label(PowerAccess::SecureBoot),
-            Some("Blocked by Secure Boot")
+            apply_problem(&plain).as_deref(),
+            Some("Applying the profile failed: boom")
         );
-        assert_eq!(
-            access_label(PowerAccess::RestartPending),
-            Some("Restart to enable")
-        );
-        assert_eq!(
-            access_label(PowerAccess::NotSetUp),
-            Some("Run Repair to enable")
-        );
-        assert_eq!(access_label(PowerAccess::Available), None);
     }
 
     #[test]

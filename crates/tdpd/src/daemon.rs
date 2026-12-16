@@ -74,7 +74,8 @@ pub struct Daemon {
     dry_run: bool,
     /// Chip family from `ryzenadj --info`, read after a successful limits call.
     family: Option<String>,
-    /// The family is read again on the next successful limits call.
+    /// The family is read on the next successful limits call: it is unknown,
+    /// or a limits call failed since it was read.
     family_stale: bool,
     power_access: Option<PowerAccess>,
     locks: BTreeMap<Setting, String>,
@@ -380,11 +381,13 @@ impl Daemon {
             self.power_access = Some(access);
         }
 
-        // Step 1: the power limits. Without access this is skipped, not an error.
+        // Step 1: the power limits. ryzenadj sets them through PCI config
+        // space, so only Secure Boot's lockdown stops it; /dev/mem access is
+        // needed for the power table alone. Under Secure Boot this is skipped.
         let mut hung = false;
         let mut limits_err = None;
         let mut extra_error = None;
-        if access == PowerAccess::Available {
+        if access != PowerAccess::SecureBoot {
             let args = build_args(&profile, self.cfg.advanced.allow_soc_limits);
             let result = self.backend.apply(&args);
             hung = matches!(result, Err(BackendError::Timeout(_)));
@@ -392,6 +395,14 @@ impl Daemon {
                 // Periodic applies succeed every minute; keep them out of the journal.
                 Ok(()) if reason == "periodic" => log::debug!("applied '{name}' ({reason})"),
                 Ok(()) => log::info!("applied '{name}' ({reason})"),
+                // Without access a failure is expected: log it once per change.
+                Err(e) if access != PowerAccess::Available => {
+                    let message = e.to_string();
+                    let previous = self.last_apply.as_ref().and_then(|a| a.error.as_ref());
+                    if previous != Some(&message) {
+                        log::error!("applying '{name}' ({reason}) failed: {message}");
+                    }
+                }
                 Err(e) => log::error!("applying '{name}' ({reason}) failed: {e}"),
             }
             match result {
@@ -412,7 +423,9 @@ impl Daemon {
         }
         self.backend_hung = hung;
         let previous_ok = self.last_apply.as_ref().is_none_or(|a| a.error.is_none());
-        self.retry_at = (limits_err.is_some() && previous_ok).then(|| now + RETRY_AFTER_FAILURE);
+        // Without access a retry would fail the same way.
+        let retry = limits_err.is_some() && previous_ok && access == PowerAccess::Available;
+        self.retry_at = retry.then(|| now + RETRY_AFTER_FAILURE);
 
         // Step 3: CPU settings, except those another power tool manages.
         let (cpu_errors, skipped) = self.apply_cpu(&profile);
@@ -432,13 +445,13 @@ impl Daemon {
         self.pending_apply = None;
     }
 
-    /// Reads the chip family once; it is read again only after a limits call fails.
-    /// Returns whether ryzenadj timed out.
+    /// Reads the chip family until it is known; it is read again after a
+    /// limits call fails. Returns whether ryzenadj timed out.
     fn read_family(&mut self) -> bool {
-        self.family_stale = false;
         let info = self.backend.info();
         let timed_out = matches!(info, Err(BackendError::Timeout(_)));
         self.family = info.ok().and_then(|i| i.family);
+        self.family_stale = self.family.is_none();
         timed_out
     }
 
@@ -1039,8 +1052,9 @@ mod tests {
             },
             t,
         );
+        assert_eq!(calls(), 3, "the apply reads the still unknown family");
         d.handle(Request::Status { info: true }, t);
-        assert_eq!(calls(), 3, "an apply invalidates the cache");
+        assert_eq!(calls(), 4, "an apply invalidates the cache");
     }
 
     #[test]
@@ -1380,15 +1394,15 @@ mod tests {
     }
 
     #[test]
-    fn no_ryzenadj_without_access() {
-        let env = Env::new("no-access");
+    fn not_set_up_still_runs_ryzenadj() {
+        let env = Env::new("not-set-up");
         env.mock.set_phoenix();
         *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
         let mut d = env.daemon().unwrap();
         d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
         d.start(Instant::now(), Some(true), None, S0);
-        assert_eq!(env.mock.take_all().len(), 0);
-        assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(env.mock.take(), [BALANCED]);
+        assert_eq!(d.family.as_deref(), Some("Phoenix"));
         let s = status(d.handle(Request::Status { info: false }, Instant::now()));
         assert_eq!(s.last_apply.unwrap().error, None);
         assert_eq!(s.power_access, Some(PowerAccess::NotSetUp));
@@ -1396,9 +1410,53 @@ mod tests {
     }
 
     #[test]
+    fn secure_boot_makes_no_backend_calls() {
+        let env = Env::new("secure-boot");
+        env.mock.set_phoenix();
+        *env.host.access.lock().unwrap() = PowerAccess::SecureBoot;
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
+        d.start(Instant::now(), Some(true), None, S0);
+        assert_eq!(env.mock.take_all().len(), 0);
+        assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
+        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
+        assert_eq!(s.last_apply.unwrap().error, None);
+        assert_eq!(env.sys("sys/devices/system/cpu/cpufreq/boost"), "0");
+    }
+
+    #[test]
+    fn failure_without_access_sets_no_retry() {
+        let env = Env::new("fail-no-access");
+        env.mock.fail.store(true, Ordering::SeqCst);
+        *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert!(d.last_apply.as_ref().unwrap().error.is_some());
+        assert_eq!(d.retry_at, None);
+        // With access, a failure is retried as before.
+        *env.host.access.lock().unwrap() = PowerAccess::Available;
+        d.last_apply = None;
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert!(d.retry_at.is_some());
+    }
+
+    #[test]
+    fn family_read_again_until_known() {
+        let env = Env::new("family-again");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(d.family, None);
+        env.mock.set_phoenix();
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert_eq!(d.family.as_deref(), Some("Phoenix"));
+    }
+
+    #[test]
     fn access_change_logged_once_and_resumes() {
         let env = Env::new("access-change");
-        *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
+        *env.host.access.lock().unwrap() = PowerAccess::SecureBoot;
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
         d.start(t0, Some(true), None, S0);

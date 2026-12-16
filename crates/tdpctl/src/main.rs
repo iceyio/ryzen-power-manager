@@ -115,7 +115,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Detect { config } => return detect(config.as_deref(), &cli.socket, cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
         Command::ApplyConfig => return apply_config(),
-        Command::Repair { yes } => return repair(yes),
+        Command::Repair { yes } => return repair(yes, &cli.socket),
         Command::Restart => return restart(),
         Command::Uninstall { yes } => return uninstall(yes),
     };
@@ -321,7 +321,18 @@ fn must_ask(yes: bool) -> bool {
     !yes && std::env::var_os("PKEXEC_UID").is_none() && std::io::stdin().is_terminal()
 }
 
-fn repair(yes: bool) -> anyhow::Result<ExitCode> {
+/// Whether repair offers the boot loader change: access is not set up, the
+/// limits did not apply without it (or the daemon can't say), and a tool
+/// can make the change.
+fn boot_fix_applies(
+    access: tdp_core::access::PowerAccess,
+    limits_ok: Option<bool>,
+    can_edit_boot: bool,
+) -> bool {
+    access == tdp_core::access::PowerAccess::NotSetUp && limits_ok != Some(true) && can_edit_boot
+}
+
+fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
     if !is_root() {
         eprintln!("error: repair must run as root (through pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
@@ -331,7 +342,11 @@ fn repair(yes: bool) -> anyhow::Result<ExitCode> {
     let user = admin::invoking_user();
     // Only offer the fix when a tool can apply it (the Repair row's rule).
     let access = tdp_core::access::detect(&paths.root);
-    let applies = access == tdp_core::access::PowerAccess::NotSetUp && paths.can_edit_boot();
+    let limits_ok = match ipc::call(socket, &Request::Status { info: false }) {
+        Ok(Response::Status(s)) => s.limits_ok(),
+        _ => None,
+    };
+    let applies = boot_fix_applies(access, limits_ok, paths.can_edit_boot());
     // Without a terminal or --yes (and not through pkexec), nobody agreed.
     let kernel_param = if !applies {
         false
@@ -410,6 +425,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn boot_fix_only_when_limits_did_not_apply() {
+        use tdp_core::access::PowerAccess::{Available, NotSetUp};
+        assert!(boot_fix_applies(NotSetUp, None, true), "service down");
+        assert!(boot_fix_applies(NotSetUp, Some(false), true));
+        assert!(!boot_fix_applies(NotSetUp, Some(true), true));
+        assert!(!boot_fix_applies(NotSetUp, None, false), "no tool");
+        assert!(!boot_fix_applies(Available, Some(false), true));
     }
 
     #[test]
