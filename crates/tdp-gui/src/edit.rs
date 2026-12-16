@@ -261,10 +261,6 @@ fn fill_profile(p: &mut Profile, s: &Stock) {
 }
 
 /// `balance_performance` → "Balance performance".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the profile view uses it from the next commit")
-)]
 pub fn choice_label(v: &str) -> String {
     let known = match v {
         "low-power" => "Low power",
@@ -301,10 +297,6 @@ pub fn opt_value(p: &Profile, o: Opt) -> Option<u32> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the profile view uses it from the next commit")
-)]
 pub fn opt_range(o: Opt, env: &Envelope) -> RangeInclusive<u32> {
     match o {
         Opt::GfxMin | Opt::GfxMax => GFX_CLOCK_MHZ.0..=GFX_CLOCK_MHZ.1,

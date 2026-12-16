@@ -103,10 +103,6 @@ pub struct App {
 
 /// The profile editor's section tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the profile view uses it from the next commit")
-)]
 pub enum Section {
     Power,
     Cpu,
@@ -136,6 +132,8 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     Repair(Option<Vec<(Check, State)>>),
+    /// Asks before Repair adds iomem=relaxed; holds the Repair checks.
+    AllowPowerLimits(Vec<(Check, State)>),
     Logs(Log),
     Uninstall,
     Reset,
@@ -152,10 +150,6 @@ pub enum Log {
 // A status reply arrives every couple of seconds; boxing it buys nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the profile view uses it from the next commit")
-)]
 pub enum Message {
     Tab(Tab),
     SensorTick,
@@ -204,6 +198,8 @@ pub enum Message {
     ConfirmReset,
     Checked(Vec<(Check, State)>),
     Fix,
+    /// Confirms the power limits fix in the `AllowPowerLimits` dialog.
+    AllowPowerLimits,
     CloseDialog,
     ServiceState(&'static str),
     OpenSource,
@@ -877,8 +873,19 @@ impl App {
                     *r = Some(c);
                 }
             }
-            Message::Fix => {
-                if !self.locked() && matches!(self.dialog, Some(Dialog::Repair(_))) {
+            Message::Fix if !self.locked() => {
+                if let Some(Dialog::Repair(checks)) = &self.dialog {
+                    let checks = checks.clone().unwrap_or_default();
+                    if health::problems(&checks).contains(&Check::PowerAccess) {
+                        self.dialog = Some(Dialog::AllowPowerLimits(checks));
+                        return Task::none();
+                    }
+                    return self.run_admin(Action::Repair, Cmd::Repair);
+                }
+            }
+            Message::AllowPowerLimits if !self.locked() => {
+                if let Some(Dialog::AllowPowerLimits(checks)) = self.dialog.take() {
+                    self.dialog = Some(Dialog::Repair(Some(checks)));
                     return self.run_admin(Action::Repair, Cmd::Repair);
                 }
             }
@@ -1013,6 +1020,7 @@ impl App {
             | Message::ConfirmReset
             | Message::Checked(_)
             | Message::Fix
+            | Message::AllowPowerLimits
             | Message::CloseDialog
             | Message::ServiceState(_)) => return self.update_action(m),
             Message::ConfirmClose(close) => {
@@ -1575,6 +1583,30 @@ mod tests {
         );
         assert!(a.loaded.is_ok());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fix_needs_confirm_for_power_access() {
+        let mut a = app();
+        let checks = vec![
+            (Check::ServiceRunning, State::Ok),
+            (Check::PowerAccess, State::Problem),
+        ];
+        a.dialog = Some(Dialog::Repair(Some(checks.clone())));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.dialog, Some(Dialog::AllowPowerLimits(checks.clone())));
+        assert_eq!(a.busy, None);
+        send(&mut a, Message::AllowPowerLimits);
+        assert_eq!(a.busy, Some(Action::Repair));
+        assert_eq!(a.dialog, Some(Dialog::Repair(Some(checks))));
+        // Without a power access problem Fix runs straight away.
+        let mut a = app();
+        a.dialog = Some(Dialog::Repair(Some(vec![(
+            Check::ServiceRunning,
+            State::Problem,
+        )])));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.busy, Some(Action::Repair));
     }
 
     #[test]

@@ -200,7 +200,7 @@ pub fn state_label(c: Check, s: &State) -> &'static str {
             Check::ServiceEnabled => "Off",
             Check::InTdpGroup => "Not allowed",
             Check::RyzenadjInstalled => "Missing",
-            Check::PowerAccess => "Run Repair to enable",
+            Check::PowerAccess => "Not set up",
             Check::SecureBoot => "Blocked by Secure Boot",
             Check::BootLoader => "Add iomem=relaxed to your boot loader, then restart",
             Check::PowerTable => "No access",
