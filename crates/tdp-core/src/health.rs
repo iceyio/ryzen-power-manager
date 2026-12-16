@@ -216,23 +216,34 @@ pub fn membership(etc_group: &str, user: &str, session: &[u32]) -> Membership {
     }
 }
 
-/// Finds `name` in the `PATH` value, then in `/usr/local/bin` and `/usr/bin`
-/// (systemd gives tdpd both, even when the caller's `PATH` lacks them).
-pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
+/// Directories added to a caller's `PATH`: systemd gives tdpd the first two
+/// even when the caller's `PATH` lacks them, and GRUB's tools may be in sbin.
+const SYSTEM_DIRS: [&str; 4] = ["/usr/local/bin", "/usr/bin", "/usr/sbin", "/sbin"];
+
+/// `path_var` with the system directories added.
+pub fn with_system_dirs(path_var: &str) -> String {
+    format!("{path_var}:{}", SYSTEM_DIRS.join(":"))
+}
+
+/// Finds `name` in the directories of `path_var`, and nowhere else.
+pub fn find_in_dirs(name: &str, path_var: &str) -> Option<PathBuf> {
     path_var
         .split(':')
         .filter(|d| !d.is_empty())
-        .chain(["/usr/local/bin", "/usr/bin"])
         .map(|d| Path::new(d).join(name))
         .find(|p| p.is_file())
 }
 
+/// Finds `name` in the `PATH` value, then in the system directories.
+pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
+    find_in_dirs(name, &with_system_dirs(path_var))
+}
+
 /// Whether `iomem=relaxed` can be added to the boot loader: `grubby`, or
 /// `/etc/default/grub` under `root` plus a tool that regenerates GRUB's config.
+/// Looks only in `path_var`: callers add [`with_system_dirs`] when they want it.
 pub fn boot_tool(root: &Path, path_var: &str) -> bool {
-    // The sbin directories are often missing from a user's PATH.
-    let path = format!("{path_var}:/usr/sbin:/sbin");
-    let has = |n| find_in_path(n, &path).is_some();
+    let has = |n| find_in_dirs(n, path_var).is_some();
     has("grubby")
         || (root.join("etc/default/grub").is_file()
             && ["update-grub", "grub2-mkconfig", "grub-mkconfig"]
@@ -352,14 +363,11 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(dir.join("etc/default")).unwrap();
         let path = bin.display().to_string();
-        // Real grub tools may sit in /usr/bin; only assert what the PATH adds.
         std::fs::write(bin.join("grubby"), "").unwrap();
         assert!(boot_tool(&dir, &path));
         std::fs::remove_file(bin.join("grubby")).unwrap();
         std::fs::write(bin.join("update-grub"), "").unwrap();
-        if find_in_path("grubby", "/usr/sbin:/sbin").is_none() {
-            assert!(!boot_tool(&dir, &path), "no /etc/default/grub");
-        }
+        assert!(!boot_tool(&dir, &path), "no /etc/default/grub");
         std::fs::write(dir.join("etc/default/grub"), "").unwrap();
         assert!(boot_tool(&dir, &path));
         std::fs::remove_dir_all(dir).unwrap();

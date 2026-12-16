@@ -329,10 +329,11 @@ fn repair(yes: bool) -> anyhow::Result<ExitCode> {
     let paths = admin::Paths::system();
     let class = tdp_core::cpu::detect()?.class;
     let user = admin::invoking_user();
+    // Only offer the fix when a tool can apply it (the Repair row's rule).
+    let access = tdp_core::access::detect(&paths.root);
+    let applies = access == tdp_core::access::PowerAccess::NotSetUp && paths.can_edit_boot();
     // Without a terminal or --yes (and not through pkexec), nobody agreed.
-    let kernel_param = if tdp_core::access::detect(&paths.root)
-        != tdp_core::access::PowerAccess::NotSetUp
-    {
+    let kernel_param = if !applies {
         false
     } else if must_ask(yes) {
         confirm(
@@ -346,6 +347,7 @@ fn repair(yes: bool) -> anyhow::Result<ExitCode> {
         user.as_deref().map_err(String::as_str),
         class,
         kernel_param,
+        access,
         &mut admin::SystemRunner,
     )?;
     if fixed.is_empty() {
