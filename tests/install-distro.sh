@@ -3,7 +3,7 @@
 # installs build tools with the distro's package manager, builds ryzenadj from
 # its pinned source, installs the release tarball, then checks the result.
 # Containers do not run systemd, so systemctl and systemd-sysusers are stubs.
-# Usage: tests/install-distro.sh path/to/ryzen-tdp-manager-x86_64-linux.tar.gz
+# Usage: tests/install-distro.sh path/to/ryzen-power-manager-x86_64-linux.tar.gz
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,8 +42,9 @@ help=$(ryzenadj --help 2>&1 || true)
 grep -qi usage <<<"$help" || fail "ryzenadj --help printed: $help"
 grep -qx 'ExecStart=/usr/local/bin/tdpd' /etc/systemd/system/tdpd.service || fail "unit ExecStart"
 grep -qx 'ExecReload=/usr/local/bin/tdpctl reload' /etc/systemd/system/tdpd.service || fail "unit ExecReload"
-for f in /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
-  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png; do
+grep -qx 'ExecStart=/usr/local/bin/tdp-tray' /etc/systemd/user/tdp-tray.service || fail "tray unit ExecStart"
+for f in /etc/sysusers.d/ryzen-power-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
+  /usr/local/share/icons/hicolor/256x256/apps/ryzen-power-manager.png; do
   [[ -f $f ]] || fail "$f missing"
 done
 # CI runners have server CPUs, which tdpd refuses unless forced.

@@ -1,6 +1,6 @@
 [package]
 name = "tdp-gui"
-description = "ryzen-tdp-manager settings window"
+description = "ryzen-power-manager settings window"
 version.workspace = true
 edition.workspace = true
 # iced 0.14 needs 1.88; the rest of the workspace stays at 1.85.

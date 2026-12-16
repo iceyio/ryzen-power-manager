@@ -3,11 +3,19 @@
 
 use crate::config::{Config, Profile};
 use crate::cpu::CpuClass;
-use crate::envelope::{Envelope, MIN_CURRENT_A, MIN_SOC_CURRENT_A, TEMP_HARD_MAX_C};
+use crate::envelope::{
+    Envelope, MIN_CURRENT_A, MIN_SOC_CURRENT_A, TEMP_HARD_MAX_C, UNDERVOLT_HARD_MIN,
+};
 use std::fmt;
 
 pub const MIN_REAPPLY_INTERVAL_SECS: u64 = 30;
 const MAX_PROFILE_NAME_LEN: usize = 32;
+/// Graphics clock bounds (MHz) for `gfx_min_mhz` / `gfx_max_mhz`.
+pub const GFX_CLOCK_MHZ: (u32, u32) = (200, 3000);
+/// CPU clock bounds (MHz) for `max_clock_mhz`; tdpd clamps to the chip's range.
+pub const CPU_CLOCK_MHZ: (u32, u32) = (400, 6000);
+/// Lowest surface temperature limit (°C).
+pub const SKIN_TEMP_MIN_C: u32 = 35;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
@@ -161,6 +169,7 @@ pub fn validate(cfg: &Config, env: &Envelope) -> Result<(), ValidationErrors> {
     }
     for (name, p) in &cfg.profiles {
         check_profile(&mut e, name, p, env, cfg.advanced.allow_soc_limits);
+        check_extras(&mut e, name, p, env, cfg.advanced.allow_undervolt);
     }
 
     if e.0.is_empty() {
@@ -214,10 +223,22 @@ fn check_envelope(e: &mut Errors, env: &Envelope) {
             format!("must be at least {MIN_SOC_CURRENT_A} A"),
         );
     }
+    if !(UNDERVOLT_HARD_MIN..=0).contains(&env.undervolt_min) {
+        e.push(
+            s,
+            "undervolt_min",
+            format!("must be between {UNDERVOLT_HARD_MIN} and 0"),
+        );
+    }
 }
 
 /// Profile names: 1–32 characters from a-z, 0-9, '-' and '_'.
 pub fn is_valid_profile_name(name: &str) -> bool {
+    is_valid_word(name)
+}
+
+/// 1–32 characters from a-z, 0-9, '-' and '_' (profile names and sysfs values).
+fn is_valid_word(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_PROFILE_NAME_LEN
         && name
@@ -283,6 +304,69 @@ fn check_profile(e: &mut Errors, name: &str, p: &Profile, env: &Envelope, allow_
             MIN_SOC_CURRENT_A,
             env.soc_current_max_a,
         );
+    }
+}
+
+/// The CPU, graphics and undervolt fields. Whether the machine offers a
+/// value is checked when applying, not here.
+fn check_extras(e: &mut Errors, name: &str, p: &Profile, env: &Envelope, allow_undervolt: bool) {
+    let s = format!("profile '{name}'");
+    for (field, v) in [
+        ("power_mode", &p.power_mode),
+        ("energy_pref", &p.energy_pref),
+        ("governor", &p.governor),
+    ] {
+        if let Some(v) = v {
+            if !is_valid_word(v) {
+                e.push(
+                    &s,
+                    field,
+                    format!("'{v}' must be 1–{MAX_PROFILE_NAME_LEN} characters from a-z, 0-9, '-' and '_'"),
+                );
+            }
+        }
+    }
+    if let Some(v) = p.max_clock_mhz {
+        e.range(
+            &s,
+            "max_clock_mhz",
+            v,
+            CPU_CLOCK_MHZ.0,
+            CPU_CLOCK_MHZ.1,
+            "MHz",
+        );
+    }
+    // Undervolt is ignored (never sent) unless explicitly allowed.
+    if let (true, Some(v)) = (allow_undervolt, p.undervolt) {
+        if !(env.undervolt_min..=0).contains(&v) {
+            e.push(
+                &s,
+                "undervolt",
+                format!("{v} is outside the allowed range {}–0", env.undervolt_min),
+            );
+        }
+    }
+    let (lo, hi) = GFX_CLOCK_MHZ;
+    if let Some(v) = p.gfx_min_mhz {
+        e.range(&s, "gfx_min_mhz", v, lo, hi, "MHz");
+    }
+    if let Some(v) = p.gfx_max_mhz {
+        e.range(&s, "gfx_max_mhz", v, lo, hi, "MHz");
+    }
+    if let (Some(min), Some(max)) = (p.gfx_min_mhz, p.gfx_max_mhz) {
+        if min > max {
+            e.push(
+                &s,
+                "gfx_min_mhz",
+                format!("{min} MHz must not exceed gfx_max_mhz ({max} MHz)"),
+            );
+        }
+    }
+    if let Some(v) = p.skin_temp_c {
+        e.range(&s, "skin_temp_c", v, SKIN_TEMP_MIN_C, env.temp_max_c, "°C");
+    }
+    if let Some(v) = p.apu_power_w {
+        e.range(&s, "apu_power_w", v, env.stapm_min_w, env.fast_max_w, "W");
     }
 }
 
@@ -459,6 +543,90 @@ mod tests {
         let p = c.profiles["turbo"].clone();
         c.profiles.insert("Bad Name".into(), p);
         assert!(errors(&c).iter().any(|e| e.field == "name"));
+    }
+
+    fn has(cfg: &Config, field: &str) -> bool {
+        errors(cfg).iter().any(|e| e.field == field)
+    }
+
+    #[test]
+    fn checks_undervolt_only_when_allowed() {
+        let mut c = with_turbo(|p| p.undervolt = Some(-40));
+        assert!(errors(&c).is_empty(), "ignored while disabled");
+        c.advanced.allow_undervolt = true;
+        let errs = errors(&c);
+        assert!(
+            errs.iter()
+                .any(|e| e.field == "undervolt" && e.message.contains("-30")),
+            "{errs:?}"
+        );
+        c.profiles.get_mut("turbo").unwrap().undervolt = Some(1);
+        assert!(has(&c, "undervolt"));
+        c.profiles.get_mut("turbo").unwrap().undervolt = Some(-30);
+        assert_eq!(errors(&c), []);
+    }
+
+    #[test]
+    fn checks_new_ranges() {
+        assert!(has(
+            &with_turbo(|p| p.gfx_min_mhz = Some(199)),
+            "gfx_min_mhz"
+        ));
+        assert_eq!(errors(&with_turbo(|p| p.gfx_min_mhz = Some(200))), []);
+        assert!(has(
+            &with_turbo(|p| p.gfx_max_mhz = Some(3001)),
+            "gfx_max_mhz"
+        ));
+        assert!(has(
+            &with_turbo(|p| {
+                p.gfx_min_mhz = Some(900);
+                p.gfx_max_mhz = Some(800);
+            }),
+            "gfx_min_mhz"
+        ));
+        assert!(has(
+            &with_turbo(|p| p.skin_temp_c = Some(34)),
+            "skin_temp_c"
+        ));
+        assert!(has(
+            &with_turbo(|p| p.skin_temp_c = Some(96)),
+            "skin_temp_c"
+        ));
+        assert!(has(&with_turbo(|p| p.apu_power_w = Some(5)), "apu_power_w"));
+        assert!(has(
+            &with_turbo(|p| p.apu_power_w = Some(31)),
+            "apu_power_w"
+        ));
+        assert!(has(
+            &with_turbo(|p| p.max_clock_mhz = Some(399)),
+            "max_clock_mhz"
+        ));
+        assert!(has(
+            &with_turbo(|p| p.max_clock_mhz = Some(6001)),
+            "max_clock_mhz"
+        ));
+        assert!(has(
+            &with_turbo(|p| p.governor = Some("Sched util".into())),
+            "governor"
+        ));
+        assert_eq!(
+            errors(&with_turbo(|p| p.governor = Some("schedutil".into()))),
+            []
+        );
+        assert!(has(
+            &with_turbo(|p| p.power_mode = Some("x".repeat(33))),
+            "power_mode"
+        ));
+    }
+
+    #[test]
+    fn rejects_undervolt_min_outside_hard_floor() {
+        for (v, bad) in [(-51, true), (1, true), (-50, false)] {
+            let mut c = Config::builtin();
+            c.envelope.undervolt_min = Some(v);
+            let res = validate_for_cpu(&c, CpuClass::U);
+            assert_eq!(res.is_err(), bad, "{v}: {res:?}");
+        }
     }
 
     #[test]

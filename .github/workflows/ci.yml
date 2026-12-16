@@ -34,7 +34,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tarball
-          path: ryzen-tdp-manager-x86_64-linux.tar.gz
+          path: ryzen-power-manager-x86_64-linux.tar.gz
 
   # install.sh's non-Arch path on each distro family it supports.
   installer:
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: tarball
-      - run: tests/install-distro.sh ryzen-tdp-manager-x86_64-linux.tar.gz
+      - run: tests/install-distro.sh ryzen-power-manager-x86_64-linux.tar.gz
 
   msrv:
     runs-on: ubuntu-latest

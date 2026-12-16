@@ -7,7 +7,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$root/dist}
 target=x86_64-unknown-linux-musl
-name=ryzen-tdp-manager-x86_64-linux
+name=ryzen-power-manager-x86_64-linux
 
 cd "$root"
 # tdp-gui needs glibc (graphics libraries), so it is not in this static tarball.
@@ -17,8 +17,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dir=$stage/$name
 install -Dm755 target/$target/release/{tdpd,tdpctl,tdp-tray} -t "$dir/bin/"
-install -Dm644 packaging/{tdpd.service,tdp.sysusers,config.toml,tdp-tray.desktop} -t "$dir/"
-install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png README.md LICENSE-MIT LICENSE-APACHE -t "$dir/"
+install -Dm644 packaging/{tdpd.service,tdp-tray.service,tdp.sysusers,config.toml,tdp-tray.desktop} -t "$dir/"
+install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png README.md LICENSE-MIT LICENSE-APACHE -t "$dir/"
 
 mkdir -p "$out"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"

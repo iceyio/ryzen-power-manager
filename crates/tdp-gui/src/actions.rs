@@ -15,16 +15,19 @@ const SERVICE: &str = "tdpd.service";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Repair,
+    /// Repair, and add `iomem=relaxed`: only after "Allow power limits?".
+    RepairAllowBootFix,
     Restart,
     Uninstall,
 }
 
 impl Cmd {
-    fn arg(self) -> &'static str {
+    fn args(self) -> &'static [&'static str] {
         match self {
-            Self::Repair => "repair",
-            Self::Restart => "restart",
-            Self::Uninstall => "uninstall",
+            Self::Repair => &["repair"],
+            Self::RepairAllowBootFix => &["repair", "--yes"],
+            Self::Restart => &["restart"],
+            Self::Uninstall => &["uninstall"],
         }
     }
 }
@@ -38,8 +41,8 @@ pub fn precheck(cmd: Cmd, tdpctl: &Path) -> Option<SaveOutcome> {
     }
     Some(match cmd {
         Cmd::Uninstall => SaveOutcome::Saved,
-        Cmd::Repair | Cmd::Restart => {
-            SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-tdp-manager.".into())
+        Cmd::Repair | Cmd::RepairAllowBootFix | Cmd::Restart => {
+            SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-power-manager.".into())
         }
     })
 }
@@ -53,7 +56,7 @@ pub fn run_admin(cmd: Cmd) -> SaveOutcome {
     if let Some(o) = precheck(cmd, &tdpctl) {
         return o;
     }
-    match save::run_pkexec_cmd(&tdpctl, cmd.arg(), &[]) {
+    match save::run_pkexec_cmd(&tdpctl, cmd.args(), &[]) {
         Ok((code, stderr)) => save::outcome(code, &stderr),
         Err(e) => SaveOutcome::Failed(format!("cannot start pkexec: {e}")),
     }
@@ -133,19 +136,113 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
         membership: health::membership(&read("/etc/group"), &user, &session),
         ryzenadj_found: health::find_in_path(tdp_core::DEFAULT_RYZENADJ, &path).is_some(),
         info_error: status.map(|s| s.info_error.clone()),
+        power_access: status.and_then(|s| s.power_access),
+        limits_ok: status.and_then(Status::limits_ok),
+        boot_tool: health::boot_tool(Path::new("/"), &health::with_system_dirs(&path)),
+    }
+}
+
+const TRAY_UNIT: &str = "tdp-tray.service";
+
+/// Written to the user's autostart folder to keep desktops that run
+/// `/etc/xdg/autostart` from starting the tray once the user turned it off.
+pub const AUTOSTART_OVERRIDE: &str =
+    "[Desktop Entry]\nType=Application\nName=Ryzen Power Manager\nHidden=true\n";
+
+/// `systemctl --user is-enabled` output: the tray starts at login.
+pub fn autostart_on(is_enabled_stdout: &str) -> bool {
+    is_enabled_stdout.trim() == "enabled"
+}
+
+fn autostart_override_path() -> Option<std::path::PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+    Some(config.join("autostart/tdp-tray.desktop"))
+}
+
+/// Blocking: whether the tray starts at login. `None` when the user
+/// service manager can't be asked.
+pub fn read_autostart() -> Option<bool> {
+    stdout_of(Command::new("systemctl").args(["--user", "is-enabled", TRAY_UNIT]))
+        .map(|out| autostart_on(&out))
+}
+
+fn user_systemctl(args: &[&str]) -> Result<(), String> {
+    let out = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .arg(TRAY_UNIT)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run systemctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Blocking: turns starting the tray at login on or off for this user,
+/// for the systemd user service and for XDG autostart.
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let path = autostart_override_path();
+    if on {
+        user_systemctl(&["unmask"])?;
+        user_systemctl(&["enable"])?;
+        if let Some(p) = path
+            && std::fs::read_to_string(&p).is_ok_and(|t| t == AUTOSTART_OVERRIDE)
+        {
+            std::fs::remove_file(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+        }
+    } else {
+        user_systemctl(&["disable"])?;
+        user_systemctl(&["mask"])?;
+        if let Some(p) = path {
+            let write = || -> std::io::Result<()> {
+                std::fs::create_dir_all(p.parent().unwrap_or(Path::new("/")))?;
+                std::fs::write(&p, AUTOSTART_OVERRIDE)
+            };
+            write().map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Starts `tdp-tray` if it is installed next to `tdp-gui` and not already running.
+pub fn ensure_tray() {
+    use std::os::unix::process::CommandExt;
+    if tdp_core::process::is_instance_running("tdp-tray") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(tray) = exe.parent().map(|dir| dir.join("tdp-tray")) else {
+        return;
+    };
+    if !tray.is_file() {
+        return;
+    }
+    match Command::new(&tray)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::warn!("cannot start {}: {e}", tray.display()),
     }
 }
 
 /// Stops this user's tray icon once the program is uninstalled.
 pub fn stop_tray() {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::metadata("/proc/self") else {
-        return;
-    };
-    let uid = meta.uid().to_string();
-    let _ = Command::new("pkill")
-        .args(["-x", "-U", &uid, "tdp-tray"])
-        .status();
+    tdp_core::process::stop_user_process("tdp-tray");
 }
 
 pub fn check_label(c: Check) -> &'static str {
@@ -156,6 +253,7 @@ pub fn check_label(c: Check) -> &'static str {
         Check::ServiceEnabled => "Service starts at boot",
         Check::InTdpGroup => "Your account can reach the service",
         Check::RyzenadjInstalled => "ryzenadj installed",
+        Check::PowerAccess | Check::SecureBoot | Check::BootLoader => "Power limits",
         Check::PowerTable => "ryzenadj can read the power table",
     }
 }
@@ -165,6 +263,7 @@ pub fn state_label(c: Check, s: &State) -> &'static str {
         State::Ok => "OK",
         State::Skipped => "–",
         State::NeedsRelogin => "Log out and back in",
+        State::NeedsRestart => "Restart to enable",
         State::Problem => match c {
             Check::CpuSupported => "Not supported",
             Check::ConfigLoads => "Broken",
@@ -172,6 +271,9 @@ pub fn state_label(c: Check, s: &State) -> &'static str {
             Check::ServiceEnabled => "Off",
             Check::InTdpGroup => "Not allowed",
             Check::RyzenadjInstalled => "Missing",
+            Check::PowerAccess => "Not set up",
+            Check::SecureBoot => "Blocked by Secure Boot",
+            Check::BootLoader => "Add iomem=relaxed to your boot loader, then restart",
             Check::PowerTable => "No access",
         },
     }
@@ -208,10 +310,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_allow_dialog_passes_yes() {
+        assert_eq!(Cmd::Repair.args(), ["repair"]);
+        assert_eq!(Cmd::RepairAllowBootFix.args(), ["repair", "--yes"]);
+    }
+
+    #[test]
     fn service_state_words() {
         assert_eq!(service_state("active\n"), "Running");
         assert_eq!(service_state("failed\n"), "Failed");
         assert_eq!(service_state("inactive\n"), "Stopped");
+    }
+
+    #[test]
+    fn autostart_reads_systemctl_answer() {
+        assert!(autostart_on("enabled\n"));
+        assert!(!autostart_on("masked\n"));
+        assert!(!autostart_on("disabled\n"));
+        assert!(!autostart_on(""));
+        assert!(AUTOSTART_OVERRIDE.contains("Hidden=true"));
     }
 
     #[test]

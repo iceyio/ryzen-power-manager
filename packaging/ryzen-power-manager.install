@@ -1,0 +1,54 @@
+# Moves the config and state of ryzen-tdp-manager, the name before 1.1.0.
+# pacman removed that package first, saving a changed config as .pacsave.
+migrate_old_name() {
+  local old new=/etc/ryzen-power-manager/config.toml
+  for old in /etc/ryzen-tdp-manager/config.toml.pacsave /etc/ryzen-tdp-manager/config.toml; do
+    if [[ -f $old ]]; then
+      cp -a "$new" "$new.pacnew"
+      mv -f "$old" "$new"
+      echo "==> Moved your config to $new (the new default is $new.pacnew)"
+      break
+    fi
+  done
+  rmdir /etc/ryzen-tdp-manager 2>/dev/null || true
+  if [[ -d /var/lib/ryzen-tdp-manager && ! -e /var/lib/ryzen-power-manager ]]; then
+    mv /var/lib/ryzen-tdp-manager /var/lib/ryzen-power-manager
+  fi
+}
+
+post_install() {
+  if [[ -d /etc/ryzen-tdp-manager || -d /var/lib/ryzen-tdp-manager ]]; then
+    migrate_old_name
+    systemctl --global enable tdp-tray.service
+    echo "==> ryzen-tdp-manager is now ryzen-power-manager. Restart the daemon: sudo systemctl restart tdpd.service"
+    return
+  fi
+  # The tray starts at login for every user; each can turn it off in tdp-gui.
+  systemctl --global enable tdp-tray.service
+  cat <<'MSG'
+==> ryzen-power-manager setup:
+  1. Let your user control the daemon, then log out and back in:
+       sudo usermod -aG tdp "$USER"
+  2. Check that your CPU and the config are supported:
+       tdpctl detect
+       tdpctl check-config
+  3. Start the daemon:
+       sudo systemctl enable --now tdpd.service
+  4. ryzenadj needs access to the SMU. If `tdpctl status` shows it failing,
+     install and load the ryzen_smu module (AUR: ryzen_smu-dkms-git) or add
+     iomem=relaxed to your kernel command line.
+  The config lives in /etc/ryzen-power-manager/config.toml.
+MSG
+}
+
+post_upgrade() {
+  # Versions before 1.1.0 had no tray service.
+  if (($(vercmp "$2" 1.1.0) < 0)); then
+    systemctl --global enable tdp-tray.service
+  fi
+  echo "==> Restart the daemon to use the new version: sudo systemctl restart tdpd.service"
+}
+
+pre_remove() {
+  systemctl --global disable tdp-tray.service
+}

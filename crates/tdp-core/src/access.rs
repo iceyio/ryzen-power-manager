@@ -1,0 +1,231 @@
+//! Why ryzenadj can or can't reach the power limits, and the GRUB edit that
+//! `tdpctl repair` uses to set `iomem=relaxed` (a port of `install.sh`).
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerAccess {
+    Available,
+    SecureBoot,
+    RestartPending,
+    NotSetUp,
+}
+
+const GRUB_KEY: &str = "GRUB_CMDLINE_LINUX_DEFAULT=\"";
+const PARAM: &str = "iomem=relaxed";
+
+/// Whole-token check on a whitespace-separated kernel command line.
+fn has_param(args: &str) -> bool {
+    args.split(|c: char| c.is_whitespace() || c == '"')
+        .any(|t| t == PARAM)
+}
+
+/// The text inside the quotes of a `GRUB_CMDLINE_LINUX_DEFAULT="..."` line,
+/// or `None` if the line is another key, commented out or not double-quoted.
+fn grub_value(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(GRUB_KEY)?;
+    rest.find('"').map(|end| &rest[..end])
+}
+
+/// Works out why ryzenadj can or can't reach the power limits, in the order
+/// the checks matter. Pure: `detect` supplies the inputs.
+pub fn classify(
+    smu_driver: bool,
+    cmdline: &str,
+    lockdown: &str,
+    grub_default: &str,
+    grubby_args: &str,
+) -> PowerAccess {
+    if smu_driver || has_param(cmdline) {
+        return PowerAccess::Available;
+    }
+    if lockdown.contains("[integrity]") || lockdown.contains("[confidentiality]") {
+        return PowerAccess::SecureBoot;
+    }
+    let in_grub = grub_default.lines().filter_map(grub_value).any(has_param);
+    let in_grubby = grubby_args
+        .lines()
+        .filter(|l| l.trim_start().starts_with("args="))
+        .any(has_param);
+    if in_grub || in_grubby {
+        PowerAccess::RestartPending
+    } else {
+        PowerAccess::NotSetUp
+    }
+}
+
+/// Reads the inputs under `root` (`/` in production). Runs `grubby
+/// --info=ALL` only when `grubby` is on `PATH`.
+pub fn detect(root: &Path) -> PowerAccess {
+    detect_with(root, || {
+        let path_var = std::env::var("PATH").unwrap_or_default();
+        let Some(grubby) = crate::health::find_in_path("grubby", &path_var) else {
+            return String::new();
+        };
+        let mut cmd = std::process::Command::new(grubby);
+        cmd.arg("--info=ALL");
+        crate::process::output_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    })
+}
+
+fn detect_with(root: &Path, grubby: impl FnOnce() -> String) -> PowerAccess {
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
+    classify(
+        root.join("sys/kernel/ryzen_smu_drv").exists(),
+        &read("proc/cmdline"),
+        &read("sys/kernel/security/lockdown"),
+        &read("etc/default/grub"),
+        &grubby(),
+    )
+}
+
+/// Adds `iomem=relaxed` to every double-quoted `GRUB_CMDLINE_LINUX_DEFAULT`
+/// line of `/etc/default/grub`'s text, like the installer's
+/// `add_iomem_param`. Returns the text unchanged if any such line already
+/// has it, and `Err` if there is no such line. Everything else, including
+/// line endings and a missing final newline, is left byte for byte.
+pub fn add_iomem_param(grub_default: &str) -> Result<String, &'static str> {
+    let values: Vec<&str> = grub_default.lines().filter_map(grub_value).collect();
+    if values.is_empty() {
+        return Err("GRUB_CMDLINE_LINUX_DEFAULT is missing or not double-quoted");
+    }
+    if values.iter().any(|v| has_param(v)) {
+        return Ok(grub_default.to_string());
+    }
+    let mut out = String::with_capacity(grub_default.len() + PARAM.len() + 1);
+    for line in grub_default.split_inclusive('\n') {
+        match grub_value(line) {
+            Some(v) => {
+                let at = GRUB_KEY.len() + v.len();
+                out.push_str(&line[..at]);
+                if !v.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(PARAM);
+                out.push_str(&line[at..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRUB: &str = "# comment\nGRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\nGRUB_CMDLINE_LINUX=\"\"\n";
+
+    #[test]
+    fn classify_order() {
+        let none = "[none] integrity confidentiality";
+        let lock = "none [integrity] confidentiality";
+        let c = |smu, cmd, lk, grub, grubby| classify(smu, cmd, lk, grub, grubby);
+        assert_eq!(c(true, "", lock, "", ""), PowerAccess::Available);
+        assert_eq!(
+            c(false, "quiet iomem=relaxed", lock, "", ""),
+            PowerAccess::Available
+        );
+        assert_eq!(c(false, "quiet", lock, "", ""), PowerAccess::SecureBoot);
+        assert_eq!(
+            c(false, "quiet", "none integrity [confidentiality]", "", ""),
+            PowerAccess::SecureBoot
+        );
+        let grub = "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed\"\n";
+        assert_eq!(
+            c(false, "quiet", none, grub, ""),
+            PowerAccess::RestartPending
+        );
+        let grubby = "index=0\nargs=\"ro quiet iomem=relaxed\"\n";
+        assert_eq!(
+            c(false, "quiet", none, GRUB, grubby),
+            PowerAccess::RestartPending
+        );
+        assert_eq!(c(false, "quiet", none, GRUB, ""), PowerAccess::NotSetUp);
+        assert_eq!(c(false, "", "", "", ""), PowerAccess::NotSetUp);
+        // Whole tokens only, and only inside the quotes of the right line.
+        let near = "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxedx\"\n";
+        assert_eq!(
+            c(
+                false,
+                "iomem=relaxedx",
+                none,
+                near,
+                "args=\"iomem=relaxedx\""
+            ),
+            PowerAccess::NotSetUp
+        );
+        let other = "GRUB_CMDLINE_LINUX=\"iomem=relaxed\"\n# GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"\n";
+        assert_eq!(
+            c(false, "", none, other, "title iomem=relaxed"),
+            PowerAccess::NotSetUp
+        );
+    }
+
+    #[test]
+    fn serde_snake_case() {
+        let s = serde_json::to_string(&PowerAccess::RestartPending).unwrap();
+        assert_eq!(s, "\"restart_pending\"");
+    }
+
+    #[test]
+    fn add_iomem_param_cases() {
+        let add = add_iomem_param;
+        assert_eq!(
+            add("GRUB_CMDLINE_LINUX_DEFAULT=\"\"\n").unwrap(),
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"\n"
+        );
+        assert_eq!(
+            add(GRUB).unwrap(),
+            "# comment\nGRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash iomem=relaxed\"\nGRUB_CMDLINE_LINUX=\"\"\n"
+        );
+        for done in [
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"\n",
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed splash\"\n",
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed\"",
+        ] {
+            assert_eq!(add(done).unwrap(), done);
+        }
+        // A lookalike token is not the parameter.
+        assert_eq!(
+            add("GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxedx\"\n").unwrap(),
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxedx iomem=relaxed\"\n"
+        );
+        assert!(add("GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"\"\n").is_err());
+        assert!(add("# GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n").is_err());
+        assert!(add("GRUB_CMDLINE_LINUX_DEFAULT=quiet\n").is_err());
+        assert!(add("GRUB_CMDLINE_LINUX_DEFAULT='quiet'\n").is_err());
+        assert!(add("GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\n").is_err());
+        assert!(add("").is_err());
+        // Line endings, a trailing comment and a missing final newline survive.
+        assert_eq!(
+            add("A=1\r\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\" # x\r\nB=2").unwrap(),
+            "A=1\r\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed\" # x\r\nB=2"
+        );
+    }
+
+    #[test]
+    fn detect_reads_under_root() {
+        let root = std::env::temp_dir().join(format!("tdp-core-access-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["etc/default", "proc", "sys/kernel/security"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("proc/cmdline"), "quiet\n").unwrap();
+        std::fs::write(root.join("etc/default/grub"), GRUB).unwrap();
+        assert_eq!(detect_with(&root, String::new), PowerAccess::NotSetUp);
+        std::fs::write(
+            root.join("sys/kernel/security/lockdown"),
+            "none [integrity] confidentiality\n",
+        )
+        .unwrap();
+        assert_eq!(detect_with(&root, String::new), PowerAccess::SecureBoot);
+        std::fs::create_dir_all(root.join("sys/kernel/ryzen_smu_drv")).unwrap();
+        assert_eq!(detect_with(&root, String::new), PowerAccess::Available);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

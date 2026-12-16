@@ -3,15 +3,21 @@
 
 use crate::state;
 use anyhow::Context;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tdp_core::access::PowerAccess;
 use tdp_core::backend::{Backend, BackendError};
 use tdp_core::config::Config;
 use tdp_core::cpu::Cpu;
-use tdp_core::ipc::{ApplyRecord, ProfileSummary, Request, Response, Status};
+use tdp_core::cpufreq::{self, Setting};
+use tdp_core::ipc::{ApplyRecord, Capabilities, ProfileSummary, Request, Response, Status};
+use tdp_core::locks;
 use tdp_core::mode::{LOW_BATTERY_HYSTERESIS, ModeState};
 use tdp_core::resume::ResumeDetector;
-use tdp_core::ryzenadj::{Info, build_args};
+use tdp_core::ryzenadj::{
+    Feature, Info, build_args, encode_undervolt, extra_args, supports, undervolt_reset_arg,
+};
 use tdp_core::sensors::{self, History};
 use tdp_core::validate::validate_for_cpu;
 
@@ -31,6 +37,8 @@ const MIN_REQUEST_APPLY_GAP: Duration = Duration::from_secs(2);
 /// next periodic apply. Later failures wait for the interval, so a broken
 /// setup does not flood the journal.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
+/// Apply reasons that only renew what firmware resets (limits and extra flags).
+const LIMITS_ONLY: &[&str] = &["periodic", "retry", "resume follow-up"];
 /// How often power usage is read for the GUI's graph (runs `ryzenadj --info`).
 const POWER_SAMPLE_INTERVAL: Duration = INFO_CACHE;
 /// Five minutes of temperature at one sample per 2 s tick.
@@ -41,14 +49,41 @@ const POWER_HISTORY: usize = 60;
 const CLOCK_HISTORY: usize = 150;
 const USAGE_HISTORY: usize = 150;
 
+/// What tdpd needs from the machine besides ryzenadj, so tests can fake it.
+pub trait Host: Send {
+    /// Where `sys/` and `etc/` live; `/` on a real system.
+    fn root(&self) -> &Path;
+    /// The units among `units` that `systemctl is-active` reports as active.
+    fn active_units(&mut self, units: &[&str]) -> Vec<String>;
+    fn power_access(&mut self) -> PowerAccess;
+    /// A second AMD GPU is present, so the APU power limit means something.
+    fn dgpu(&self) -> bool;
+}
+
+// Independent flags, each its own piece of daemon state.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Daemon {
     config_path: PathBuf,
     state_path: PathBuf,
     cfg: Config,
     cpu: Cpu,
     state: ModeState,
+    /// Kept in state.json with the mode; see `state::Saved`.
+    stock_governor: Option<String>,
+    stock_power_mode: Option<String>,
+    stock_energy_pref: Option<String>,
+    stock_boost: Option<bool>,
+    last_undervolt: Option<i32>,
     backend: Box<dyn Backend>,
+    host: Box<dyn Host>,
     dry_run: bool,
+    /// Chip family from `ryzenadj --info`, read after a successful limits call.
+    family: Option<String>,
+    /// The family is read on the next successful limits call: it is unknown,
+    /// or a limits call failed since it was read.
+    family_stale: bool,
+    power_access: Option<PowerAccess>,
+    locks: BTreeMap<Setting, String>,
     on_ac: Option<bool>,
     /// Auto mode on battery is below `low_battery_percent` (with hysteresis).
     low_battery: bool,
@@ -78,10 +113,20 @@ impl Daemon {
         state_path: PathBuf,
         cpu: Cpu,
         backend: Box<dyn Backend>,
+        host: Box<dyn Host>,
         dry_run: bool,
     ) -> anyhow::Result<Self> {
         let cfg = load_config(&config_path, &cpu)?;
-        let mut st = state::load(&state_path).unwrap_or_else(|| ModeState::initial(&cfg.daemon));
+        let saved = state::load(&state_path);
+        let saved = saved.unwrap_or_else(|| state::Saved {
+            mode: ModeState::initial(&cfg.daemon),
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            last_undervolt: None,
+        });
+        let mut st = saved.mode;
         if st.reconcile(&cfg) {
             log::warn!("saved profile no longer exists; switching to auto mode");
         }
@@ -91,8 +136,18 @@ impl Daemon {
             cfg,
             cpu,
             state: st,
+            stock_governor: saved.stock_governor,
+            stock_power_mode: saved.stock_power_mode,
+            stock_energy_pref: saved.stock_energy_pref,
+            stock_boost: saved.stock_boost,
+            last_undervolt: saved.last_undervolt,
             backend,
+            host,
             dry_run,
+            family: None,
+            family_stale: true,
+            power_access: None,
+            locks: BTreeMap::new(),
             on_ac: None,
             low_battery: false,
             resume: ResumeDetector::new(RESUME_THRESHOLD),
@@ -122,6 +177,35 @@ impl Daemon {
         self.on_ac = on_ac;
         self.low_battery = self.is_low_battery(battery);
         self.resume.observe(suspended);
+        // What the machine had before tdpd's first write, for the GUI's stock values.
+        let root = self.host.root();
+        let before = (
+            self.stock_governor.clone(),
+            self.stock_power_mode.clone(),
+            self.stock_energy_pref.clone(),
+            self.stock_boost,
+        );
+        if self.stock_governor.is_none() {
+            self.stock_governor = cpufreq::current_governor(root);
+        }
+        if self.stock_power_mode.is_none() {
+            self.stock_power_mode = cpufreq::current_power_mode(root);
+        }
+        if self.stock_energy_pref.is_none() {
+            self.stock_energy_pref = cpufreq::current_energy_pref(root);
+        }
+        if self.stock_boost.is_none() {
+            self.stock_boost = cpufreq::current_boost(root);
+        }
+        let after = (
+            self.stock_governor.clone(),
+            self.stock_power_mode.clone(),
+            self.stock_energy_pref.clone(),
+            self.stock_boost,
+        );
+        if after != before {
+            self.save_state();
+        }
         self.apply("startup", now);
     }
 
@@ -267,9 +351,21 @@ impl Daemon {
     fn set_state(&mut self, st: ModeState) {
         if st != self.state {
             self.state = st;
-            if let Err(e) = state::save(&self.state_path, &self.state) {
-                log::warn!("cannot save {}: {e}", self.state_path.display());
-            }
+            self.save_state();
+        }
+    }
+
+    fn save_state(&self) {
+        let saved = state::Saved {
+            mode: self.state.clone(),
+            stock_governor: self.stock_governor.clone(),
+            stock_power_mode: self.stock_power_mode.clone(),
+            stock_energy_pref: self.stock_energy_pref.clone(),
+            stock_boost: self.stock_boost,
+            last_undervolt: self.last_undervolt,
+        };
+        if let Err(e) = state::save(&self.state_path, &saved) {
+            log::warn!("cannot save {}: {e}", self.state_path.display());
         }
     }
 
@@ -313,30 +409,169 @@ impl Daemon {
     fn apply(&mut self, reason: &str, now: Instant) {
         let name = self.target().to_string();
         // Validation guarantees the target profile exists.
-        let args = build_args(
-            &self.cfg.profiles[&name],
-            self.cfg.advanced.allow_soc_limits,
-        );
-        let result = self.backend.apply(&args);
-        self.backend_hung = matches!(result, Err(BackendError::Timeout(_)));
-        let previous_ok = self.last_apply.as_ref().is_none_or(|a| a.error.is_none());
-        self.retry_at = (result.is_err() && previous_ok).then(|| now + RETRY_AFTER_FAILURE);
-        match &result {
-            // Periodic applies succeed every minute; keep them out of the journal.
-            Ok(()) if reason == "periodic" => log::debug!("applied '{name}' ({reason})"),
-            Ok(()) => log::info!("applied '{name}' ({reason})"),
-            Err(e) => log::error!("applying '{name}' ({reason}) failed: {e}"),
+        let profile = self.cfg.profiles[&name].clone();
+
+        let access = self.host.power_access();
+        if self.power_access != Some(access) {
+            match access {
+                PowerAccess::Available => log::info!("power limits available"),
+                other => log::info!("power limits unavailable: {}", access_cause(other)),
+            }
+            self.power_access = Some(access);
         }
+
+        // Step 1: the power limits. ryzenadj sets them through PCI config
+        // space, so only Secure Boot's lockdown stops it; /dev/mem access is
+        // needed for the power table alone. Under Secure Boot this is skipped.
+        let mut hung = false;
+        let mut limits_err = None;
+        let mut extra_error = None;
+        if access != PowerAccess::SecureBoot {
+            let args = build_args(&profile, self.cfg.advanced.allow_soc_limits);
+            let result = self.backend.apply(&args);
+            hung = matches!(result, Err(BackendError::Timeout(_)));
+            match &result {
+                // Periodic applies succeed every minute; keep them out of the journal.
+                Ok(()) if reason == "periodic" => log::debug!("applied '{name}' ({reason})"),
+                Ok(()) => log::info!("applied '{name}' ({reason})"),
+                // Without access a failure is expected: log it once per change.
+                Err(e) if access != PowerAccess::Available => {
+                    let message = e.to_string();
+                    let previous = self.last_apply.as_ref().and_then(|a| a.error.as_ref());
+                    if previous != Some(&message) {
+                        log::error!("applying '{name}' ({reason}) failed: {message}");
+                    }
+                }
+                Err(e) => log::error!("applying '{name}' ({reason}) failed: {e}"),
+            }
+            match result {
+                Ok(()) if self.family_stale => hung = self.read_family(),
+                Ok(()) => {}
+                Err(e) => {
+                    self.family_stale = true;
+                    limits_err = Some(e);
+                }
+            }
+            // Step 2: graphics clock, undervolt, skin temperature, APU power.
+            // Not after a hang: that would block the loop for a second timeout.
+            if !hung {
+                let (err, timed_out) = self.apply_extras(&profile, &name);
+                extra_error = err;
+                hung = timed_out;
+            }
+        }
+        self.backend_hung = hung;
+        let previous_ok = self.last_apply.as_ref().is_none_or(|a| a.error.is_none());
+        // Without access a retry would fail the same way.
+        let retry = limits_err.is_some() && previous_ok && access == PowerAccess::Available;
+        self.retry_at = retry.then(|| now + RETRY_AFTER_FAILURE);
+
+        // Step 3: CPU settings, except those another power tool manages.
+        // Firmware resets the power limits, not these, so the timed reapplies
+        // leave them alone: a hotkey's power mode sticks until the next
+        // profile, charger, sleep or reload event.
+        let (cpu_errors, skipped) = if LIMITS_ONLY.contains(&reason) {
+            self.last_apply
+                .as_ref()
+                .map(|a| (a.cpu_errors.clone(), a.skipped.clone()))
+                .unwrap_or_default()
+        } else {
+            self.apply_cpu(&profile)
+        };
+
         self.last_apply = Some(ApplyRecord {
             profile: name,
             reason: reason.to_string(),
             at_unix: tdp_core::now_unix(),
-            error: result.err().map(|e| e.to_string()),
+            error: limits_err.map(|e| e.to_string()),
+            extra_error,
+            cpu_errors,
+            skipped,
         });
         self.last_apply_at = Some(now);
         // Live values read before this apply are out of date.
         self.info_cache = None;
         self.pending_apply = None;
+    }
+
+    /// Reads the chip family until it is known; it is read again after a
+    /// limits call fails. Returns whether ryzenadj timed out.
+    fn read_family(&mut self) -> bool {
+        let info = self.backend.info();
+        let timed_out = matches!(info, Err(BackendError::Timeout(_)));
+        self.family = info.ok().and_then(|i| i.family);
+        self.family_stale = self.family.is_none();
+        timed_out
+    }
+
+    /// The second ryzenadj call. Returns its error and whether it timed out.
+    fn apply_extras(
+        &mut self,
+        profile: &tdp_core::config::Profile,
+        name: &str,
+    ) -> (Option<String>, bool) {
+        let Some(family) = self.family.clone() else {
+            return (None, false);
+        };
+        let mut args = extra_args(
+            profile,
+            &family,
+            self.cfg.advanced.allow_undervolt,
+            self.host.dgpu(),
+        );
+        let sending = args.iter().any(|a| a.starts_with("--set-coall="));
+        // Put the Curve Optimizer back to stock once after it is switched off.
+        // Families without it would reject the whole call, so they never get it.
+        let reset = !sending
+            && supports(&family, Feature::Undervolt)
+            && !matches!(self.last_undervolt, None | Some(0));
+        if reset {
+            args.push(undervolt_reset_arg());
+        }
+        if args.is_empty() {
+            return (None, false);
+        }
+        let result = self.backend.apply(&args);
+        let timed_out = matches!(result, Err(BackendError::Timeout(_)));
+        match result {
+            Ok(()) => {
+                let sent = if sending { profile.undervolt } else { Some(0) };
+                if (sending || reset) && sent != self.last_undervolt {
+                    self.last_undervolt = sent;
+                    self.save_state();
+                }
+                (None, false)
+            }
+            Err(e) => {
+                let message = e.to_string();
+                let previous = self
+                    .last_apply
+                    .as_ref()
+                    .and_then(|a| a.extra_error.as_ref());
+                if previous != Some(&message) {
+                    log::error!("applying extra settings for '{name}' failed: {message}");
+                }
+                (Some(message), timed_out)
+            }
+        }
+    }
+
+    /// Writes the profile's CPU settings. Returns write errors and skipped lines.
+    fn apply_cpu(&mut self, profile: &tdp_core::config::Profile) -> (Vec<String>, Vec<String>) {
+        let unit_names: Vec<&str> = locks::UNITS.iter().map(|(u, _)| *u).collect();
+        let active = self.host.active_units(&unit_names);
+        let tlp = if active.iter().any(|u| u == "tlp.service") {
+            locks::tlp_settings(&locks::tlp_files(self.host.root()))
+        } else {
+            None
+        };
+        self.locks = locks::locks(&active, tlp.as_ref());
+        let locked: BTreeSet<Setting> = self.locks.keys().copied().collect();
+        let done = cpufreq::apply(self.host.root(), profile, &locked, self.dry_run);
+        for e in &done.errors {
+            log::warn!("CPU setting failed: {e}");
+        }
+        (done.errors, done.skipped)
     }
 
     fn status(&mut self, with_info: bool, now: Instant) -> Status {
@@ -359,6 +594,28 @@ impl Daemon {
             apply_pending: self.pending_apply.is_some(),
             info,
             info_error,
+            cpu_family: self.family.clone(),
+            capabilities: self.capabilities(),
+            stock_governor: self.stock_governor.clone(),
+            stock_power_mode: self.stock_power_mode.clone(),
+            stock_energy_pref: self.stock_energy_pref.clone(),
+            stock_boost: self.stock_boost,
+            locks: self.locks.clone(),
+            power_access: self.power_access,
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        // An unknown family supports nothing.
+        let fam = self.family.as_deref().unwrap_or("");
+        Capabilities {
+            cpu: cpufreq::read_caps(self.host.root()),
+            gfx_clock: supports(fam, Feature::GfxClock),
+            undervolt: self.cfg.advanced.allow_undervolt
+                && supports(fam, Feature::Undervolt)
+                && encode_undervolt(fam, -1).is_some(),
+            skin_temp: supports(fam, Feature::SkinTemp),
+            apu_power: self.host.dgpu() && supports(fam, Feature::ApuPower),
         }
     }
 
@@ -395,6 +652,15 @@ impl Daemon {
     }
 }
 
+fn access_cause(a: PowerAccess) -> &'static str {
+    match a {
+        PowerAccess::Available => "available",
+        PowerAccess::SecureBoot => "blocked by Secure Boot",
+        PowerAccess::RestartPending => "restart to enable",
+        PowerAccess::NotSetUp => "not set up",
+    }
+}
+
 fn error(message: String) -> Response {
     Response::Error { message }
 }
@@ -409,10 +675,12 @@ fn load_config(path: &std::path::Path, cpu: &Cpu) -> anyhow::Result<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tdp_core::config::DEFAULT_CONFIG_TOML;
     use tdp_core::cpu::CpuClass;
+    use tdp_core::cpufreq::Setting;
     use tdp_core::mode::Mode;
 
     #[derive(Clone, Default)]
@@ -424,6 +692,8 @@ mod tests {
         hang: Arc<AtomicBool>,
         /// `--info` output; `None` makes info fail.
         info_text: Arc<Mutex<Option<String>>>,
+        /// Fails only the calls that have an argument containing this text.
+        fail_containing: Arc<Mutex<Option<String>>>,
     }
 
     impl Backend for Mock {
@@ -432,7 +702,9 @@ mod tests {
             if self.hang.load(Ordering::SeqCst) {
                 return Err(BackendError::Timeout(Duration::from_secs(10)));
             }
-            if self.fail.load(Ordering::SeqCst) {
+            let only = self.fail_containing.lock().unwrap().clone();
+            let hit = only.is_some_and(|t| args.iter().any(|a| a.contains(&t)));
+            if hit || self.fail.load(Ordering::SeqCst) {
                 return Err(BackendError::Failed {
                     status: "exit status: 1".into(),
                     stderr: "boom".into(),
@@ -456,11 +728,85 @@ mod tests {
             c.clear();
             stapm
         }
+
+        /// Every call's full argument list, oldest first.
+        fn take_all(&self) -> Vec<Vec<String>> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+
+        fn set_phoenix(&self) {
+            *self.info_text.lock().unwrap() = Some("CPU Family: Phoenix\n".into());
+        }
+    }
+
+    /// A machine with a temp sysfs root, settable running services and access.
+    #[derive(Clone)]
+    struct FakeHost {
+        root: PathBuf,
+        units: Arc<Mutex<Vec<String>>>,
+        access: Arc<Mutex<PowerAccess>>,
+        dgpu: bool,
+    }
+
+    impl Host for FakeHost {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+        fn active_units(&mut self, _units: &[&str]) -> Vec<String> {
+            self.units.lock().unwrap().clone()
+        }
+        fn power_access(&mut self) -> PowerAccess {
+            *self.access.lock().unwrap()
+        }
+        fn dgpu(&self) -> bool {
+            self.dgpu
+        }
     }
 
     struct Env {
         dir: PathBuf,
         mock: Mock,
+        host: FakeHost,
+    }
+
+    /// Two policies, a platform profile and global boost, like an amd-pstate laptop.
+    fn write_fake_sysfs(root: &Path) {
+        let mut owned: Vec<(String, &str)> = [
+            ("sys/firmware/acpi/platform_profile", "balanced\n"),
+            (
+                "sys/firmware/acpi/platform_profile_choices",
+                "low-power balanced performance\n",
+            ),
+            ("sys/devices/system/cpu/cpufreq/boost", "1\n"),
+        ]
+        .map(|(rel, c)| (rel.to_string(), c))
+        .to_vec();
+        let per_policy = [
+            ("scaling_driver", "amd-pstate-epp\n"),
+            ("scaling_governor", "powersave\n"),
+            (
+                "scaling_available_governors",
+                "performance powersave ondemand\n",
+            ),
+            ("energy_performance_preference", "balance_performance\n"),
+            (
+                "energy_performance_available_preferences",
+                "performance balance_performance power\n",
+            ),
+            ("cpuinfo_min_freq", "400000\n"),
+            ("cpuinfo_max_freq", "4000000\n"),
+            ("scaling_max_freq", "4000000\n"),
+        ];
+        for n in 0..2 {
+            for (f, c) in per_policy {
+                owned.push((format!("sys/devices/system/cpu/cpufreq/policy{n}/{f}"), c));
+            }
+        }
+        for (rel, c) in owned {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, c).unwrap();
+        }
     }
 
     impl Env {
@@ -469,10 +815,44 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("config.toml"), DEFAULT_CONFIG_TOML).unwrap();
+            let root = dir.join("root");
+            write_fake_sysfs(&root);
+            let host = FakeHost {
+                root,
+                units: Arc::default(),
+                access: Arc::new(Mutex::new(PowerAccess::Available)),
+                dgpu: false,
+            };
             Self {
                 dir,
                 mock: Mock::default(),
+                host,
             }
+        }
+
+        fn sys(&self, rel: &str) -> String {
+            std::fs::read_to_string(self.host.root.join(rel))
+                .unwrap()
+                .trim()
+                .to_string()
+        }
+
+        /// Every file under the fake root, for "nothing was written" checks.
+        fn sys_snapshot(&self) -> Vec<(PathBuf, String)> {
+            fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, out);
+                    } else {
+                        out.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.host.root, &mut out);
+            out.sort();
+            out
         }
 
         fn daemon(&self) -> anyhow::Result<Daemon> {
@@ -484,6 +864,7 @@ mod tests {
                     class: CpuClass::U,
                 },
                 Box::new(self.mock.clone()),
+                Box::new(self.host.clone()),
                 false,
             )
         }
@@ -655,6 +1036,7 @@ mod tests {
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
         d.start(t0, Some(true), None, S0);
+        env.mock.info_calls.store(0, Ordering::SeqCst);
         *env.mock.info_text.lock().unwrap() =
             Some("| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n".into());
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
@@ -694,6 +1076,7 @@ mod tests {
         let mut d = env.daemon().unwrap();
         let t0 = Instant::now();
         d.start(t0, Some(true), None, S0);
+        env.mock.info_calls.store(0, Ordering::SeqCst);
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
 
         let s = status(d.handle(Request::Status { info: false }, t0));
@@ -721,8 +1104,9 @@ mod tests {
             },
             t,
         );
+        assert_eq!(calls(), 3, "the apply reads the still unknown family");
         d.handle(Request::Status { info: true }, t);
-        assert_eq!(calls(), 3, "an apply invalidates the cache");
+        assert_eq!(calls(), 4, "an apply invalidates the cache");
     }
 
     #[test]
@@ -889,6 +1273,7 @@ mod tests {
         let at = |secs| t0 + Duration::from_secs(secs);
         d.start(t0, Some(true), None, S0);
         env.mock.take();
+        env.mock.info_calls.store(0, Ordering::SeqCst);
 
         env.mock.hang.store(true, Ordering::SeqCst);
         let set = |profile: &str| Request::Set {
@@ -933,6 +1318,7 @@ mod tests {
                 class: CpuClass::Desktop,
             },
             Box::new(Mock::default()),
+            Box::new(env.host.clone()),
             false,
         );
         assert!(format!("{:#}", desktop.err().unwrap()).contains("force = true"));
@@ -953,5 +1339,291 @@ mod tests {
             .collect();
         assert_eq!(active, ["balanced"]);
         assert_eq!(profiles.len(), 5);
+    }
+
+    const AT: fn(&Instant, u64) -> Instant = |t0, s| *t0 + Duration::from_secs(s);
+
+    fn is_coall(a: &str) -> bool {
+        a.starts_with("--set-coall=")
+    }
+
+    #[test]
+    fn old_config_applies_nothing_new() {
+        let env = Env::new("old-config");
+        env.mock.set_phoenix();
+        let before = env.sys_snapshot();
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        d.handle(Request::Reapply, AT(&t0, 70));
+        assert_eq!(env.mock.take_all().len(), 3, "one call per apply");
+        assert_eq!(env.sys_snapshot(), before);
+    }
+
+    #[test]
+    fn extra_flags_go_in_second_call() {
+        let env = Env::new("extra");
+        env.mock.set_phoenix();
+        let mut d = env.daemon().unwrap();
+        d.cfg.advanced.allow_undervolt = true;
+        let turbo = d.cfg.profiles.get_mut("turbo").unwrap();
+        turbo.undervolt = Some(-10);
+        turbo.gfx_min_mhz = Some(400);
+        turbo.gfx_max_mhz = Some(800);
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        env.mock.take_all();
+        let set = Request::Set {
+            profile: "turbo".into(),
+        };
+        d.handle(set, AT(&t0, 2));
+        let calls = env.mock.take_all();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][0], TURBO);
+        assert!(!calls[0].iter().any(|a| is_coall(a)), "{:?}", calls[0]);
+        assert!(calls[1].iter().any(|a| is_coall(a)), "{:?}", calls[1]);
+        assert!(calls[1].contains(&"--set-coall=1048566".to_string()));
+        assert!(!calls[1].iter().any(|a| a.contains("gfxclk")), "Phoenix");
+    }
+
+    #[test]
+    fn extra_flags_failure_keeps_limits_ok() {
+        let env = Env::new("extra-fail");
+        env.mock.set_phoenix();
+        *env.mock.fail_containing.lock().unwrap() = Some("--set-coall".into());
+        let mut d = env.daemon().unwrap();
+        d.cfg.advanced.allow_undervolt = true;
+        d.cfg.profiles.get_mut("balanced").unwrap().undervolt = Some(-10);
+        d.start(Instant::now(), Some(true), None, S0);
+        let a = d.last_apply.clone().unwrap();
+        assert_eq!(a.error, None);
+        assert!(a.extra_error.unwrap().contains("boom"));
+        assert_eq!(d.retry_at, None);
+        assert_eq!(d.last_undervolt, None, "failed call is not remembered");
+    }
+
+    #[test]
+    fn undervolt_reset_once_when_disabled() {
+        let env = Env::new("uv-reset");
+        env.mock.set_phoenix();
+        let mut d = env.daemon().unwrap();
+        d.cfg.advanced.allow_undervolt = true;
+        d.cfg.profiles.get_mut("balanced").unwrap().undervolt = Some(-10);
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.mock.take_all().len(), 2);
+        assert_eq!(
+            state::load(&env.dir.join("state.json"))
+                .unwrap()
+                .last_undervolt,
+            Some(-10)
+        );
+
+        d.cfg.advanced.allow_undervolt = false;
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        let calls = env.mock.take_all();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], ["--set-coall=0"]);
+        assert_eq!(
+            state::load(&env.dir.join("state.json"))
+                .unwrap()
+                .last_undervolt,
+            Some(0)
+        );
+        d.tick(AT(&t0, 120), Some(true), None, S0);
+        assert_eq!(env.mock.take_all().len(), 1, "reset is sent once");
+
+        // A fresh install never sends it.
+        let fresh = Env::new("uv-fresh");
+        fresh.mock.set_phoenix();
+        let mut d = fresh.daemon().unwrap();
+        d.start(t0, Some(true), None, S0);
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        let calls = fresh.mock.take_all();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls.iter().flatten().any(|a| is_coall(a)));
+    }
+
+    #[test]
+    fn not_set_up_still_runs_ryzenadj() {
+        let env = Env::new("not-set-up");
+        env.mock.set_phoenix();
+        *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
+        d.start(Instant::now(), Some(true), None, S0);
+        assert_eq!(env.mock.take(), [BALANCED]);
+        assert_eq!(d.family.as_deref(), Some("Phoenix"));
+        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
+        assert_eq!(s.last_apply.unwrap().error, None);
+        assert_eq!(s.power_access, Some(PowerAccess::NotSetUp));
+        assert_eq!(env.sys("sys/devices/system/cpu/cpufreq/boost"), "0");
+    }
+
+    #[test]
+    fn secure_boot_makes_no_backend_calls() {
+        let env = Env::new("secure-boot");
+        env.mock.set_phoenix();
+        *env.host.access.lock().unwrap() = PowerAccess::SecureBoot;
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
+        d.start(Instant::now(), Some(true), None, S0);
+        assert_eq!(env.mock.take_all().len(), 0);
+        assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
+        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
+        assert_eq!(s.last_apply.unwrap().error, None);
+        assert_eq!(env.sys("sys/devices/system/cpu/cpufreq/boost"), "0");
+    }
+
+    #[test]
+    fn failure_without_access_sets_no_retry() {
+        let env = Env::new("fail-no-access");
+        env.mock.fail.store(true, Ordering::SeqCst);
+        *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert!(d.last_apply.as_ref().unwrap().error.is_some());
+        assert_eq!(d.retry_at, None);
+        // With access, a failure is retried as before.
+        *env.host.access.lock().unwrap() = PowerAccess::Available;
+        d.last_apply = None;
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert!(d.retry_at.is_some());
+    }
+
+    #[test]
+    fn family_read_again_until_known() {
+        let env = Env::new("family-again");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(d.family, None);
+        env.mock.set_phoenix();
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert_eq!(d.family.as_deref(), Some("Phoenix"));
+    }
+
+    #[test]
+    fn access_change_logged_once_and_resumes() {
+        let env = Env::new("access-change");
+        *env.host.access.lock().unwrap() = PowerAccess::SecureBoot;
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert_eq!(env.mock.take_all().len(), 0);
+
+        *env.host.access.lock().unwrap() = PowerAccess::Available;
+        d.tick(AT(&t0, 120), Some(true), None, S0);
+        assert_eq!(env.mock.take(), [BALANCED]);
+        let s = status(d.handle(Request::Status { info: false }, AT(&t0, 121)));
+        assert_eq!(s.power_access, Some(PowerAccess::Available));
+    }
+
+    #[test]
+    fn locked_setting_never_written() {
+        let env = Env::new("locked");
+        *env.host.units.lock().unwrap() = vec!["tlp.service".into()];
+        let etc = env.host.root.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(
+            etc.join("tlp.conf"),
+            "CPU_SCALING_GOVERNOR_ON_AC=powersave\n",
+        )
+        .unwrap();
+        let mut d = env.daemon().unwrap();
+        let p = d.cfg.profiles.get_mut("balanced").unwrap();
+        p.governor = Some("performance".into());
+        p.boost = Some(false);
+        d.start(Instant::now(), Some(true), None, S0);
+        assert_eq!(
+            env.sys("sys/devices/system/cpu/cpufreq/policy0/scaling_governor"),
+            "powersave"
+        );
+        assert_eq!(env.sys("sys/devices/system/cpu/cpufreq/boost"), "0");
+        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
+        assert_eq!(
+            s.locks.get(&Setting::Governor).map(String::as_str),
+            Some("TLP")
+        );
+        assert_eq!(s.locks.len(), 1);
+    }
+
+    #[test]
+    fn stock_cpu_values_saved_before_first_write() {
+        let env = Env::new("stock-cpu");
+        let mode = "sys/firmware/acpi/platform_profile";
+        let epp = "sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference";
+        let boost = "sys/devices/system/cpu/cpufreq/boost";
+        std::fs::write(env.host.root.join(mode), "low-power\n").unwrap();
+        std::fs::write(env.host.root.join(epp), "power\n").unwrap();
+        std::fs::write(env.host.root.join(boost), "0\n").unwrap();
+        let mut d = env.daemon().unwrap();
+        let p = d.cfg.profiles.get_mut("balanced").unwrap();
+        p.power_mode = Some("performance".into());
+        p.energy_pref = Some("performance".into());
+        p.boost = Some(true);
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.sys(mode), "performance");
+        assert_eq!(env.sys(boost), "1");
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(s.stock_power_mode.as_deref(), Some("low-power"));
+        assert_eq!(s.stock_energy_pref.as_deref(), Some("power"));
+        assert_eq!(s.stock_boost, Some(false));
+
+        let mut d = env.daemon().unwrap();
+        d.start(t0, Some(true), None, S0);
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(
+            (s.stock_power_mode.as_deref(), s.stock_boost),
+            (Some("low-power"), Some(false)),
+            "kept across restarts"
+        );
+    }
+
+    #[test]
+    fn timed_reapply_leaves_cpu_settings_alone() {
+        let env = Env::new("timed-cpu");
+        let gov = "sys/devices/system/cpu/cpufreq/policy0/scaling_governor";
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().governor = Some("performance".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.sys(gov), "performance");
+        // A hotkey or the user changes it; timed reapplies keep their hands off.
+        std::fs::write(env.host.root.join(gov), "powersave\n").unwrap();
+        d.tick(AT(&t0, 70), Some(true), None, S0);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "periodic");
+        assert_eq!(env.sys(gov), "powersave");
+        // An asked-for reapply applies the whole profile again.
+        d.handle(Request::Reapply, AT(&t0, 90));
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "requested");
+        assert_eq!(env.sys(gov), "performance");
+    }
+
+    #[test]
+    fn stock_governor_saved_before_first_write() {
+        let env = Env::new("stock-gov");
+        let gov = "sys/devices/system/cpu/cpufreq/policy0/scaling_governor";
+        std::fs::write(env.host.root.join(gov), "ondemand\n").unwrap();
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().governor = Some("performance".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        assert_eq!(env.sys(gov), "performance");
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(s.stock_governor.as_deref(), Some("ondemand"));
+
+        let mut d = env.daemon().unwrap();
+        d.start(t0, Some(true), None, S0);
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(
+            s.stock_governor.as_deref(),
+            Some("ondemand"),
+            "kept across restarts"
+        );
     }
 }

@@ -19,7 +19,7 @@ const POLL: Duration = Duration::from_secs(5);
 const ERROR_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
-#[command(version, about = "System tray for ryzen-tdp-manager")]
+#[command(version, about = "System tray for ryzen-power-manager")]
 struct Args {
     /// Daemon socket.
     #[arg(long, default_value = tdp_core::DEFAULT_SOCKET_PATH)]
@@ -262,7 +262,7 @@ impl ksni::Tray for TdpTray {
     const MENU_ON_ACTIVATE: bool = true;
 
     fn id(&self) -> String {
-        "ryzen-tdp-manager".into()
+        "ryzen-power-manager".into()
     }
 
     fn category(&self) -> ksni::Category {
@@ -278,7 +278,7 @@ impl ksni::Tray for TdpTray {
     }
 
     fn title(&self) -> String {
-        format!("Ryzen TDP: {}", self.view.summary())
+        format!("Ryzen Power: {}", self.view.summary())
     }
 
     fn icon_name(&self) -> String {
@@ -334,7 +334,7 @@ impl ksni::Tray for TdpTray {
             }
         };
         ksni::ToolTip {
-            title: "Ryzen TDP Manager".into(),
+            title: "Ryzen Power Manager".into(),
             description,
             icon_pixmap: tray_pixmaps(),
             ..Default::default()
@@ -493,7 +493,10 @@ fn quit() -> MenuItem<TdpTray> {
     StandardItem {
         label: "Quit".into(),
         icon_name: "application-exit".into(),
-        activate: Box::new(|_| std::process::exit(0)),
+        activate: Box::new(|_| {
+            tdp_core::process::stop_user_process("tdp-gui");
+            std::process::exit(0);
+        }),
         ..Default::default()
     }
     .into()
@@ -502,6 +505,21 @@ fn quit() -> MenuItem<TdpTray> {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
+    let _lock = if args.socket == std::path::Path::new(tdp_core::DEFAULT_SOCKET_PATH) {
+        match tdp_core::process::try_lock_instance("tdp-tray") {
+            Ok(Some(file)) => Some(file),
+            Ok(None) => {
+                log::info!("tdp-tray is already running");
+                return;
+            }
+            Err(e) => {
+                log::warn!("cannot acquire tdp-tray lock: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let action_seq = Arc::new(AtomicU64::new(0));
     let tray = TdpTray {
         view: View::fetch(&args.socket),
@@ -555,6 +573,14 @@ mod tests {
             info: None,
             apply_pending: false,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         }
     }
 
@@ -761,7 +787,7 @@ mod tests {
             profile: "silent".into(),
             reason: "ac change".into(),
             at_unix: 100,
-            error: None,
+            ..Default::default()
         });
         let mut tray = TdpTray {
             socket: PathBuf::new(),
@@ -782,7 +808,7 @@ mod tests {
         assert_eq!(ksni::Tray::category(&tray), ksni::Category::Hardware);
 
         let tip = ksni::Tray::tool_tip(&tray);
-        assert_eq!(tip.title, "Ryzen TDP Manager");
+        assert_eq!(tip.title, "Ryzen Power Manager");
         assert!(tip.description.contains("Silent (8/8/10 W · 80 °C)"));
         assert!(tip.description.contains("Mode: Auto · Battery"));
         assert!(tip.description.contains("AMD Ryzen 5 PRO 3500U"));

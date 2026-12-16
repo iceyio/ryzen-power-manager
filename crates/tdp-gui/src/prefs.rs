@@ -20,14 +20,14 @@ pub struct Prefs {
     pub theme: ThemePref,
 }
 
-/// `$XDG_CONFIG_HOME/ryzen-tdp-manager/gui.toml`, falling back to
+/// `$XDG_CONFIG_HOME/ryzen-power-manager/gui.toml`, falling back to
 /// `$HOME/.config/...`. An empty `XDG_CONFIG_HOME` counts as unset.
 pub fn prefs_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = match xdg_config_home.filter(|x| !x.is_empty()) {
         Some(x) => PathBuf::from(x),
         None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
     };
-    Some(base.join("ryzen-tdp-manager").join("gui.toml"))
+    Some(base.join("ryzen-power-manager").join("gui.toml"))
 }
 
 /// Missing or unreadable preferences fall back to the defaults.
@@ -57,11 +57,11 @@ mod tests {
     fn path_prefers_xdg_then_home() {
         assert_eq!(
             prefs_path(Some("/x".as_ref()), Some("/h".as_ref())),
-            Some(PathBuf::from("/x/ryzen-tdp-manager/gui.toml"))
+            Some(PathBuf::from("/x/ryzen-power-manager/gui.toml"))
         );
         assert_eq!(
             prefs_path(Some("".as_ref()), Some("/h".as_ref())),
-            Some(PathBuf::from("/h/.config/ryzen-tdp-manager/gui.toml"))
+            Some(PathBuf::from("/h/.config/ryzen-power-manager/gui.toml"))
         );
         assert_eq!(prefs_path(None, None), None);
     }
@@ -70,7 +70,7 @@ mod tests {
     fn save_load_and_fallbacks() {
         let dir = std::env::temp_dir().join(format!("tdp-gui-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("ryzen-tdp-manager/gui.toml");
+        let path = dir.join("ryzen-power-manager/gui.toml");
         assert_eq!(load(&path), Prefs::default());
         let dark = Prefs {
             theme: ThemePref::Dark,

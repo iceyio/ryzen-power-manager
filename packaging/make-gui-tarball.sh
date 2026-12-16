@@ -6,7 +6,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$root/dist}
-name=ryzen-tdp-manager-gui-x86_64-linux
+name=ryzen-power-manager-gui-x86_64-linux
 
 cd "$root"
 cargo build --release --locked -p tdp-gui
@@ -15,7 +15,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dir=$stage/$name
 install -Dm755 target/release/tdp-gui -t "$dir/bin/"
-install -Dm644 packaging/{tdp-gui.desktop,io.github.isaiah76.ryzen-tdp-manager.policy} -t "$dir/"
+install -Dm644 packaging/{tdp-gui.desktop,io.github.isaiah76.ryzen-power-manager.policy} -t "$dir/"
 
 mkdir -p "$out"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"

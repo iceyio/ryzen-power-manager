@@ -1,7 +1,7 @@
 [Unit]
-Description=ryzen-tdp-manager daemon (AMD Ryzen power limits)
-Documentation=https://github.com/isaiah76/ryzen-tdp-manager
-After=systemd-modules-load.service
+Description=ryzen-power-manager daemon (AMD Ryzen power limits)
+Documentation=https://github.com/isaiah76/ryzen-power-manager
+After=systemd-modules-load.service tlp.service power-profiles-daemon.service
 
 [Service]
 Type=simple
@@ -9,9 +9,9 @@ ExecStart=/usr/bin/tdpd
 ExecReload=/usr/bin/tdpctl reload
 Restart=on-failure
 RestartSec=5
-RuntimeDirectory=ryzen-tdp-manager
+RuntimeDirectory=ryzen-power-manager
 RuntimeDirectoryMode=0755
-StateDirectory=ryzen-tdp-manager
+StateDirectory=ryzen-power-manager
 StateDirectoryMode=0700
 
 # Modest hardening. No PrivateDevices= or ProtectKernelTunables=: ryzenadj

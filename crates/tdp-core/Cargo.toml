@@ -1,6 +1,6 @@
 [package]
 name = "tdp-core"
-description = "Core library for ryzen-tdp-manager: CPU detection, config, validation, ryzenadj backend, IPC"
+description = "Core library for ryzen-power-manager: CPU detection, config, validation, ryzenadj backend, IPC"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

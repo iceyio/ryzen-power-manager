@@ -1,6 +1,6 @@
 [package]
 name = "tdpctl"
-description = "ryzen-tdp-manager command-line client"
+description = "ryzen-power-manager command-line client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

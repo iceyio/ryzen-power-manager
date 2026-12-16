@@ -20,18 +20,18 @@ jobs:
             || { echo "packaging/PKGBUILD pkgver does not match tag $GITHUB_REF_NAME"; exit 1; }
           pacman -Syu --noconfirm --needed rust pacman-contrib
           useradd -m builder
-          cp packaging/PKGBUILD packaging/ryzen-tdp-manager.install /home/builder/
+          cp packaging/PKGBUILD packaging/ryzen-power-manager.install /home/builder/
           chown -R builder /home/builder
           # ryzenadj is an AUR package, so skip the dependency check (--nodeps).
           # The tag's own tarball is checksummed here; the PKGBUILD in the repo
           # gets its checksum in a commit after the tag.
           su builder -c 'cd ~ && updpkgsums && makepkg --nodeps --noconfirm'
-          cp /home/builder/ryzen-tdp-manager-"$version"-*-x86_64.pkg.tar.zst \
-            ryzen-tdp-manager-x86_64.pkg.tar.zst
+          cp /home/builder/ryzen-power-manager-"$version"-*-x86_64.pkg.tar.zst \
+            ryzen-power-manager-x86_64.pkg.tar.zst
       - uses: actions/upload-artifact@v7
         with:
           name: package
-          path: ryzen-tdp-manager-x86_64.pkg.tar.zst
+          path: ryzen-power-manager-x86_64.pkg.tar.zst
 
   tarball:
     runs-on: ubuntu-latest
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tarball
-          path: ryzen-tdp-manager-x86_64-linux.tar.gz
+          path: ryzen-power-manager-x86_64-linux.tar.gz
 
   gui-tarball:
     # Oldest supported glibc: tdp-gui links it dynamically.
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: gui-tarball
-          path: ryzen-tdp-manager-gui-x86_64-linux.tar.gz
+          path: ryzen-power-manager-gui-x86_64-linux.tar.gz
 
   release:
     needs: [package, tarball, gui-tarball]
@@ -86,8 +86,8 @@ jobs:
             on { print }
           ' CHANGELOG.md >notes.md
           # install.sh checks its downloads against this.
-          sha256sum ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz \
-            ryzen-tdp-manager-gui-x86_64-linux.tar.gz install.sh >SHA256SUMS
+          sha256sum ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz \
+            ryzen-power-manager-gui-x86_64-linux.tar.gz install.sh >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md \
-            ryzen-tdp-manager-x86_64.pkg.tar.zst ryzen-tdp-manager-x86_64-linux.tar.gz \
-            ryzen-tdp-manager-gui-x86_64-linux.tar.gz install.sh SHA256SUMS
+            ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz \
+            ryzen-power-manager-gui-x86_64-linux.tar.gz install.sh SHA256SUMS

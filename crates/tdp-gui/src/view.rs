@@ -2,22 +2,28 @@
 
 use crate::about;
 use crate::actions::{check_label, state_label};
-use crate::app::{Action, App, Dialog, Loaded, Log, Message, Tab};
-use crate::edit::{self, Field};
+use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab, ValueEdit, ValueKey};
+use crate::edit::{self, Field, Opt as Choice};
 use crate::prefs::ThemePref;
 use crate::widgets::{
     Gauge, Graph, Icon, icon, icon_colored, icon_muted, power_axis_scale, secondary_text, surfaces,
 };
 use iced::widget::{
-    Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, radio,
-    responsive, row, rule, scrollable, slider, space, stack, text, text_input, tooltip,
+    Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, progress_bar,
+    radio, responsive, row, rule, scrollable, slider, space, stack, text, text_input, toggler,
+    tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Theme, font};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::time::Instant;
+use tdp_core::access::PowerAccess;
 use tdp_core::config::{Config, Profile};
+use tdp_core::cpufreq::Setting;
 use tdp_core::envelope::Envelope;
 use tdp_core::health::{self, Check, State};
+use tdp_core::ipc::{Capabilities, Status};
 use tdp_core::mode::Mode;
 
 const BOLD: Font = Font {
@@ -53,7 +59,10 @@ fn profile_opt(name: &str) -> Opt<String> {
 }
 
 fn profile_opts(cfg: &Config) -> Vec<Opt<String>> {
-    cfg.profiles.keys().map(|k| profile_opt(k)).collect()
+    edit::ordered_names(cfg)
+        .into_iter()
+        .map(profile_opt)
+        .collect()
 }
 
 fn muted(theme: &Theme) -> text::Style {
@@ -224,6 +233,27 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             }
             ("Repair", repair_rows(checks.as_deref()), b, 520)
         }
+        Dialog::AllowPowerLimits(checks) => {
+            let mut b = vec![btn("Cancel".into(), secondary_button, Message::CloseDialog)];
+            if crate::app::skip_offered(checks) {
+                b.push(btn(
+                    "Skip".into(),
+                    secondary_button,
+                    Message::SkipPowerLimits,
+                ));
+            }
+            b.push(btn("Fix".into(), primary_button, Message::AllowPowerLimits));
+            (
+                "Allow power limits?",
+                text(
+                    "This adds iomem=relaxed to your boot loader. It lets root map more \
+                     physical memory through /dev/mem.",
+                )
+                .into(),
+                b,
+                520,
+            )
+        }
         Dialog::Logs(log) => {
             let body = match log {
                 Log::Loading => text("Loading…").style(muted).into(),
@@ -241,7 +271,7 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             ("Logs", body, b, 720)
         }
         Dialog::Uninstall => (
-            "Uninstall Ryzen TDP Manager?",
+            "Uninstall Ryzen Power Manager?",
             text("This removes the app, the service and your settings.").into(),
             vec![
                 btn("Cancel".into(), secondary_button, Message::CloseDialog),
@@ -299,33 +329,34 @@ fn repair_rows(checks: Option<&[(Check, State)]>) -> Element<'_, Message> {
     .into()
 }
 
-fn tab_bar(active: Tab) -> Element<'static, Message> {
-    let tab = |label: &'static str, t: Tab| -> Element<'static, Message> {
-        let on = t == active;
-        let label = text(label).style(move |th: &Theme| text::Style {
-            color: Some(if on {
-                th.palette().text
-            } else {
-                secondary_text(th)
-            }),
+/// A tab label with the accent underline when `on`.
+fn underline_tab(label: &'static str, on: bool, msg: Message) -> Element<'static, Message> {
+    let label = text(label).style(move |th: &Theme| text::Style {
+        color: Some(if on {
+            th.palette().text
+        } else {
+            secondary_text(th)
+        }),
+    });
+    let underline = container(space().height(2))
+        .width(Length::Fill)
+        .style(move |th: &Theme| container::Style {
+            background: on.then(|| th.palette().primary.into()),
+            ..container::Style::default()
         });
-        let underline =
-            container(space().height(2))
-                .width(Length::Fill)
-                .style(move |th: &Theme| container::Style {
-                    background: on.then(|| th.palette().primary.into()),
-                    ..container::Style::default()
-                });
-        column![
-            button(label)
-                .padding([8, 16])
-                .style(button::text)
-                .on_press(Message::Tab(t)),
-            underline
-        ]
-        .width(Length::Shrink)
-        .into()
-    };
+    column![
+        button(label)
+            .padding([8, 16])
+            .style(button::text)
+            .on_press(msg),
+        underline
+    ]
+    .width(Length::Shrink)
+    .into()
+}
+
+fn tab_bar(active: Tab) -> Element<'static, Message> {
+    let tab = |label: &'static str, t: Tab| underline_tab(label, t == active, Message::Tab(t));
     row![
         tab("Status", Tab::Status),
         tab("Profiles", Tab::Profiles),
@@ -412,14 +443,17 @@ fn status(app: &App) -> Element<'_, Message> {
         }
         let problem = match &app.status {
             Err(e) => Some(e.clone()),
-            Ok(s) => s
-                .last_apply
-                .as_ref()
-                .and_then(|a| a.error.as_ref())
-                .map(|e| format!("Applying the profile failed: {e}")),
+            Ok(s) => apply_problem(s),
         };
         if let Some(p) = problem {
             col = col.push(card(text(p)).width(Length::Fill));
+        }
+        let extra = app.status.as_ref().ok().and_then(|s| {
+            let e = s.last_apply.as_ref()?.extra_error.as_ref()?;
+            Some(format!("Some settings failed: {e}"))
+        });
+        if let Some(e) = extra {
+            col = col.push(card(text(e)).width(Length::Fill));
         }
         col = col.push(mode_row(app));
         col = col.push(readings(app, size.width));
@@ -609,7 +643,9 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
         let header = row![title("Profiles"), space::horizontal(), new]
             .align_y(Alignment::Center)
             .padding([4, 4]);
-        let items = cfg.profiles.keys().map(|name| profile_row(app, cfg, name));
+        let items = edit::ordered_names(cfg)
+            .into_iter()
+            .map(|name| profile_row(app, cfg, name));
         let list = card(
             column![
                 header,
@@ -620,7 +656,7 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
         )
         .padding(6);
         let editor = card(match cfg.profiles.get(&app.selected) {
-            Some(p) => editor(&app.selected, p, &loaded.env),
+            Some(p) => editor(app, &app.selected, p, loaded.env),
             None => space().into(),
         })
         .width(Length::Fill);
@@ -682,53 +718,434 @@ fn profile_row<'a>(app: &'a App, cfg: &'a Config, name: &'a str) -> Element<'a, 
         .into()
 }
 
-#[expect(clippy::cast_precision_loss, reason = "watts are small")]
-fn editor<'a>(name: &'a str, p: &'a Profile, env: &Envelope) -> Element<'a, Message> {
+fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Element<'a, Message> {
     let mut head = row![
         text(edit::display_name(name)).font(BOLD).size(20),
         space::horizontal()
     ]
     .align_y(Alignment::Center);
-    if edit::changed_from_default(name, p) {
+    if edit::changed_from_default(name, p, &app.stock) {
         head = head.push(
             button("Reset to default")
                 .style(secondary_button)
                 .on_press(Message::Reset),
         );
     }
-    let gauge = canvas(Gauge {
-        value: Some(p.stapm_w as f32),
-        max: env.stapm_max_w as f32,
-        unit: "Watts",
-        decimals: 0,
+    let sections = visible_sections(&app.status);
+    let current = if sections.contains(&app.section) {
+        app.section
+    } else {
+        Section::Power
+    };
+    let mut col = column![head].spacing(12);
+    if sections.len() > 1 {
+        col = col.push(Row::with_children(sections.iter().map(|s| {
+            let label = match s {
+                Section::Power => "Power",
+                Section::Cpu => "CPU",
+                Section::Graphics => "Graphics",
+            };
+            underline_tab(label, *s == current, Message::Section(*s))
+        })));
+    }
+    let st = app.status.as_ref().ok();
+    let edit = app.value_edit.as_ref();
+    col.push(match (current, st) {
+        (Section::Cpu, Some(st)) => cpu_rows(p, env, st, edit),
+        (Section::Graphics, Some(st)) => gfx_rows(p, env, &st.capabilities, edit),
+        _ => power_rows(p, env, st, edit),
     })
-    .width(Length::Fill)
-    .height(190);
-    let sliders = [
+    .into()
+}
+
+/// Shown at the right of the Power section when the limits are not applied
+/// for lack of access.
+pub fn access_label(s: &Status) -> Option<&'static str> {
+    if !s.limits_unavailable() {
+        return None;
+    }
+    match s.power_access? {
+        PowerAccess::Available => None,
+        PowerAccess::SecureBoot => Some("Blocked by Secure Boot"),
+        PowerAccess::RestartPending => Some("Restart to enable"),
+        PowerAccess::NotSetUp => Some("Run Repair to enable"),
+    }
+}
+
+/// The Status tab's failed-apply card; a failure for lack of access is
+/// explained by the Power section's label instead.
+pub fn apply_problem(s: &Status) -> Option<String> {
+    if s.limits_unavailable() {
+        return None;
+    }
+    let e = s.last_apply.as_ref()?.error.as_ref()?;
+    Some(format!("Applying the profile failed: {e}"))
+}
+
+/// The editor's sections that have at least one row on this machine.
+pub fn visible_sections(status: &Result<Status, String>) -> Vec<Section> {
+    let mut v = vec![Section::Power];
+    if let Ok(s) = status {
+        let c = &s.capabilities;
+        let cpu = &c.cpu;
+        if !cpu.power_modes.is_empty()
+            || !cpu.energy_prefs.is_empty()
+            || !cpu.governors.is_empty()
+            || cpu.boost
+            || cpu.clock_mhz.is_some()
+            || c.undervolt
+        {
+            v.push(Section::Cpu);
+        }
+        if c.gfx_clock {
+            v.push(Section::Graphics);
+        }
+    }
+    v
+}
+
+/// "Managed by TLP, asusd": the tools in `Setting` order, each once.
+pub fn lock_label(locks: &BTreeMap<Setting, String>) -> Option<String> {
+    let mut tools: Vec<&str> = Vec::new();
+    for t in locks.values() {
+        if !tools.contains(&t.as_str()) {
+            tools.push(t);
+        }
+    }
+    (!tools.is_empty()).then(|| format!("Managed by {}", tools.join(", ")))
+}
+
+/// "−10" with a real minus sign.
+pub fn undervolt_text(n: i32) -> String {
+    if n < 0 {
+        format!("\u{2212}{}", n.unsigned_abs())
+    } else {
+        n.to_string()
+    }
+}
+
+/// The grey line at the top of a section, e.g. "Managed by TLP".
+fn section_note(note: Option<String>) -> Option<Element<'static, Message>> {
+    note.map(|n| row![space::horizontal(), text(n).style(muted)].into())
+}
+
+/// Label, control and value; the label greys out when `enabled` is false.
+fn setting_row<'a>(
+    label: Element<'a, Message>,
+    control: Element<'a, Message>,
+    value: Element<'a, Message>,
+) -> Element<'a, Message> {
+    row![
+        container(label).width(190),
+        control,
+        container(value).width(100).align_x(Alignment::End)
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn plain_value<'a>(s: impl Into<String>) -> Element<'a, Message> {
+    text(s.into()).into()
+}
+
+/// A number you can type, applied as you type; `shown` is the current value
+/// without its unit.
+fn value_box<'a>(
+    edit: Option<&'a ValueEdit>,
+    key: ValueKey,
+    shown: String,
+    unit: &'static str,
+) -> Element<'a, Message> {
+    let current = match edit {
+        Some(e) if e.key == key => e.text.clone(),
+        _ => shown,
+    };
+    row![
+        text_input("", &current)
+            .on_input(move |t| Message::ValueText(key, t))
+            .on_submit(Message::ValueCommit)
+            .width(58)
+            .padding([3, 6])
+            .align_x(Alignment::End),
+        text(unit).width(34)
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn label(s: &str, enabled: bool) -> Element<'_, Message> {
+    if enabled {
+        text(s).into()
+    } else {
+        text(s).style(muted).into()
+    }
+}
+
+/// A slider that can't be moved: the value as a thin grey bar.
+#[expect(clippy::cast_precision_loss, reason = "small setting values")]
+fn still_slider(range: &RangeInclusive<i64>, v: i64) -> Element<'static, Message> {
+    progress_bar(*range.start() as f32..=*range.end() as f32, v as f32)
+        .girth(4)
+        .style(|t: &Theme| progress_bar::Style {
+            background: surfaces(t).border.into(),
+            bar: secondary_text(t).into(),
+            border: Border::default(),
+        })
+        .into()
+}
+
+#[expect(clippy::cast_precision_loss, reason = "watts are small")]
+fn power_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    st: Option<&Status>,
+    edit: Option<&'a ValueEdit>,
+) -> Element<'a, Message> {
+    let note = st.and_then(access_label);
+    let enabled = note.is_none();
+    let mut col = Column::new().spacing(18);
+    if let Some(note) = section_note(note.map(String::from)) {
+        col = col.push(note);
+    }
+    col = col.push(
+        canvas(Gauge {
+            value: Some(p.stapm_w as f32),
+            max: env.stapm_max_w as f32,
+            unit: "Watts",
+            decimals: 0,
+        })
+        .width(Length::Fill)
+        .height(190),
+    );
+    for (name, f, unit) in [
         ("Power limit", Field::PowerLimit, "W"),
         ("Average power", Field::AveragePower, "W"),
         ("Boost power", Field::BoostPower, "W"),
         ("Temperature limit", Field::TempLimit, "°C"),
-    ]
-    .into_iter()
-    .map(|(label, f, unit)| {
+    ] {
         let v = edit::field_value(p, f);
-        row![
-            text(label).width(150),
-            slider(edit::field_range(f, env), v, move |v| Message::SetField(
-                f, v
-            )),
-            text(format!("{v} {unit}"))
-                .width(64)
-                .align_x(Alignment::End)
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .into()
-    });
-    column![head, gauge, Column::with_children(sliders).spacing(18)]
-        .spacing(12)
-        .into()
+        let range = edit::field_range(f, &env);
+        let control = if enabled {
+            slider(range, v, move |v| Message::SetField(f, v)).into()
+        } else {
+            still_slider(
+                &(i64::from(*range.start())..=i64::from(*range.end())),
+                i64::from(v),
+            )
+        };
+        let value = if enabled {
+            value_box(edit, ValueKey::Field(f), v.to_string(), unit)
+        } else {
+            plain_value(format!("{v} {unit}"))
+        };
+        col = col.push(setting_row(label(name, enabled), control, value));
+    }
+    let caps = st.map(|s| &s.capabilities);
+    for (name, o, unit, shown) in [
+        (
+            "Surface temperature",
+            Choice::SkinTemp,
+            "°C",
+            caps.is_some_and(|c| c.skin_temp),
+        ),
+        (
+            "APU power",
+            Choice::ApuPower,
+            "W",
+            caps.is_some_and(|c| c.apu_power),
+        ),
+    ] {
+        if shown {
+            col = col.push(opt_row(p, env, edit, name, o, unit, enabled));
+        }
+    }
+    col.into()
+}
+
+/// A setting with a toggle: off shows "Not set". Turning it on starts at
+/// the least limiting value, so nothing changes until the slider moves.
+fn opt_row<'a>(
+    p: &Profile,
+    env: Envelope,
+    edit: Option<&'a ValueEdit>,
+    name: &'a str,
+    o: Choice,
+    unit: &'static str,
+    enabled: bool,
+) -> Element<'a, Message> {
+    let range = edit::opt_range(o, &env);
+    let start = if o == Choice::GfxMin {
+        *range.start()
+    } else {
+        *range.end()
+    };
+    let value = edit::opt_value(p, o);
+    let toggle = toggler(value.is_some()).on_toggle_maybe(
+        enabled.then_some(move |on: bool| Message::SetOpt(o, on.then_some(start))),
+    );
+    let head = row![toggle, label(name, enabled)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    let (control, shown): (Element<'a, Message>, Element<'a, Message>) = match value {
+        Some(v) if enabled => (
+            slider(range, v, move |v| Message::SetOpt(o, Some(v))).into(),
+            value_box(edit, ValueKey::Opt(o), v.to_string(), unit),
+        ),
+        Some(v) => (
+            still_slider(
+                &(i64::from(*range.start())..=i64::from(*range.end())),
+                i64::from(v),
+            ),
+            plain_value(format!("{v} {unit}")),
+        ),
+        None => (
+            still_slider(
+                &(i64::from(*range.start())..=i64::from(*range.end())),
+                i64::from(start),
+            ),
+            plain_value("Not set"),
+        ),
+    };
+    setting_row(head.into(), control, shown)
+}
+
+fn choice_opts(values: &[String]) -> Vec<Opt<String>> {
+    values
+        .iter()
+        .map(|v| Opt {
+            value: v.clone(),
+            label: edit::choice_label(v),
+        })
+        .collect()
+}
+
+fn cpu_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    st: &Status,
+    edit: Option<&'a ValueEdit>,
+) -> Element<'a, Message> {
+    let caps = &st.capabilities;
+    let locked = |s: Setting| st.locks.contains_key(&s);
+    let mut col = Column::new().spacing(18);
+    if let Some(note) = section_note(lock_label(&st.locks)) {
+        col = col.push(note);
+    }
+    for (name, setting, offered, current) in [
+        (
+            "Power mode",
+            Setting::PowerMode,
+            &caps.cpu.power_modes,
+            &p.power_mode,
+        ),
+        (
+            "Energy preference",
+            Setting::EnergyPref,
+            &caps.cpu.energy_prefs,
+            &p.energy_pref,
+        ),
+        (
+            "CPU governor",
+            Setting::Governor,
+            &caps.cpu.governors,
+            &p.governor,
+        ),
+    ] {
+        if offered.is_empty() {
+            continue;
+        }
+        let value = current.clone().unwrap_or_default();
+        let shown = edit::choice_label(&value);
+        let control = if locked(setting) {
+            disabled_pick(shown)
+        } else {
+            pick(
+                choice_opts(offered),
+                Opt {
+                    value,
+                    label: shown,
+                },
+                move |o| Message::SetChoice(setting, o.value),
+            )
+        };
+        col = col.push(setting_row(
+            label(name, !locked(setting)),
+            control,
+            plain_value(""),
+        ));
+    }
+    if caps.cpu.boost {
+        let on = p.boost.unwrap_or(true);
+        let enabled = !locked(Setting::Boost);
+        let toggle = toggler(on).on_toggle_maybe(enabled.then_some(Message::SetBoost));
+        let value = if on { "On" } else { "Off" };
+        col = col.push(setting_row(
+            label("CPU boost", enabled),
+            toggle.into(),
+            plain_value(value),
+        ));
+    }
+    if let Some((lo, hi)) = caps.cpu.clock_mhz {
+        let mhz = p.max_clock_mhz.unwrap_or(hi).clamp(lo, hi);
+        let enabled = !locked(Setting::MaxClock);
+        let control = if enabled {
+            slider(lo..=hi, mhz, Message::SetMaxClock)
+                .step(100u32)
+                .into()
+        } else {
+            still_slider(&(i64::from(lo)..=i64::from(hi)), i64::from(mhz))
+        };
+        let ghz = format!("{:.1}", f64::from(mhz) / 1000.0);
+        let value = if enabled {
+            value_box(edit, ValueKey::MaxClock, ghz, "GHz")
+        } else {
+            plain_value(format!("{ghz} GHz"))
+        };
+        col = col.push(setting_row(label("Max CPU clock", enabled), control, value));
+    }
+    if caps.undervolt {
+        let n = p.undervolt.unwrap_or(0).clamp(env.undervolt_min, 0);
+        let control = slider(env.undervolt_min..=0, n, Message::SetUndervolt).into();
+        col = col.push(setting_row(
+            label("Undervolt", true),
+            control,
+            value_box(edit, ValueKey::Undervolt, undervolt_text(n), ""),
+        ));
+    }
+    col.into()
+}
+
+fn gfx_rows<'a>(
+    p: &'a Profile,
+    env: Envelope,
+    caps: &Capabilities,
+    edit: Option<&'a ValueEdit>,
+) -> Element<'a, Message> {
+    let mut col = Column::new().spacing(18);
+    if caps.gfx_clock {
+        col = col
+            .push(opt_row(
+                p,
+                env,
+                edit,
+                "Min graphics clock",
+                Choice::GfxMin,
+                "MHz",
+                true,
+            ))
+            .push(opt_row(
+                p,
+                env,
+                edit,
+                "Max graphics clock",
+                Choice::GfxMax,
+                "MHz",
+                true,
+            ));
+    }
+    col.into()
 }
 
 fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
@@ -738,8 +1155,8 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
         label: "Off".into(),
     };
     let low_opts: Vec<Opt<Option<String>>> = std::iter::once(off())
-        .chain(cfg.profiles.keys().map(|k| Opt {
-            value: Some(k.clone()),
+        .chain(edit::ordered_names(cfg).into_iter().map(|k| Opt {
+            value: Some(k.to_string()),
             label: edit::display_name(k),
         }))
         .collect();
@@ -773,6 +1190,26 @@ fn settings(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+fn theme_row(app: &App) -> Element<'_, Message> {
+    let seg = |label: &'static str, t: ThemePref| {
+        button(label)
+            .padding([5, 14])
+            .style(if app.prefs.theme == t {
+                primary_button
+            } else {
+                secondary_button
+            })
+            .on_press(Message::SetTheme(t))
+    };
+    row![
+        seg("System", ThemePref::System),
+        seg("Light", ThemePref::Light),
+        seg("Dark", ThemePref::Dark)
+    ]
+    .spacing(6)
+    .into()
+}
+
 fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
     let field = |label: &'static str, control: Element<'a, Message>| -> Element<'a, Message> {
         if narrow {
@@ -788,23 +1225,13 @@ fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
                 .into()
         }
     };
-    let seg = |label: &'static str, t: ThemePref| {
-        button(label)
-            .padding([5, 14])
-            .style(if app.prefs.theme == t {
-                primary_button
-            } else {
-                secondary_button
-            })
-            .on_press(Message::SetTheme(t))
-    };
-    let theme = row![
-        seg("System", ThemePref::System),
-        seg("Light", ThemePref::Light),
-        seg("Dark", ThemePref::Dark)
-    ]
-    .spacing(6);
-    let mut general = vec![field("Theme", theme.into())];
+    let theme = theme_row(app);
+    let start_at_login = toggler(app.autostart.unwrap_or(false))
+        .on_toggle_maybe(app.autostart.map(|_| Message::SetAutostart));
+    let mut general = vec![
+        field("Theme", theme),
+        field("Start at login", start_at_login.into()),
+    ];
     let mut power_card = None;
     if let Some(cfg) = app.config() {
         let d = &cfg.daemon;
@@ -1060,6 +1487,110 @@ fn tile(i: Icon, label: &str, danger: bool, msg: Option<Message>) -> Element<'_,
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::app::Section;
+    use std::collections::BTreeMap;
+    use tdp_core::access::PowerAccess;
+    use tdp_core::cpufreq::Setting;
+    use tdp_core::ipc::Status;
+
+    fn status(gfx: bool, power_modes: &[&str], eprefs: &[&str]) -> Status {
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        Status {
+            mode: Mode::Auto,
+            active_profile: "balanced".into(),
+            on_ac: Some(true),
+            cpu_model: String::new(),
+            cpu_class: tdp_core::cpu::CpuClass::U,
+            dry_run: false,
+            last_apply: None,
+            apply_pending: false,
+            info: None,
+            info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities {
+                cpu: tdp_core::cpufreq::CpuCaps {
+                    driver: None,
+                    power_modes: v(power_modes),
+                    energy_prefs: v(eprefs),
+                    governors: v(&["ondemand", "performance"]),
+                    boost: true,
+                    clock_mhz: Some((1400, 3700)),
+                },
+                gfx_clock: gfx,
+                ..Default::default()
+            },
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            locks: BTreeMap::new(),
+            power_access: Some(PowerAccess::Available),
+        }
+    }
+
+    #[test]
+    fn access_labels() {
+        let with = |a, err: Option<&str>| {
+            let mut s = status(false, &[], &[]);
+            s.power_access = Some(a);
+            s.last_apply = Some(tdp_core::ipc::ApplyRecord {
+                error: err.map(Into::into),
+                ..Default::default()
+            });
+            s
+        };
+        let sb = with(PowerAccess::SecureBoot, None);
+        assert_eq!(access_label(&sb), Some("Blocked by Secure Boot"));
+        let failed = with(PowerAccess::RestartPending, Some("boom"));
+        assert_eq!(access_label(&failed), Some("Restart to enable"));
+        assert_eq!(apply_problem(&failed), None, "the label explains it");
+        let failed = with(PowerAccess::NotSetUp, Some("boom"));
+        assert_eq!(access_label(&failed), Some("Run Repair to enable"));
+        assert_eq!(apply_problem(&failed), None);
+        // Limits that apply without access need no label.
+        let works = with(PowerAccess::NotSetUp, None);
+        assert_eq!(access_label(&works), None);
+        assert_eq!(apply_problem(&works), None);
+        let plain = with(PowerAccess::Available, Some("boom"));
+        assert_eq!(access_label(&plain), None);
+        assert_eq!(
+            apply_problem(&plain).as_deref(),
+            Some("Applying the profile failed: boom")
+        );
+    }
+
+    #[test]
+    fn visible_sections_follow_capabilities() {
+        let picasso = Ok(status(true, &[], &[]));
+        assert_eq!(
+            visible_sections(&picasso),
+            [Section::Power, Section::Cpu, Section::Graphics]
+        );
+        let phoenix = Ok(status(false, &["balanced"], &["power"]));
+        assert_eq!(visible_sections(&phoenix), [Section::Power, Section::Cpu]);
+        assert_eq!(visible_sections(&Err("down".into())), [Section::Power]);
+        let mut bare = status(false, &[], &[]);
+        bare.capabilities.cpu = tdp_core::cpufreq::CpuCaps::default();
+        assert_eq!(visible_sections(&Ok(bare)), [Section::Power]);
+    }
+
+    #[test]
+    fn lock_label_joins_tools() {
+        let mut locks = BTreeMap::new();
+        assert_eq!(lock_label(&locks), None);
+        locks.insert(Setting::PowerMode, "asusd".to_string());
+        locks.insert(Setting::Governor, "TLP".to_string());
+        locks.insert(Setting::Boost, "TLP".to_string());
+        assert_eq!(lock_label(&locks).as_deref(), Some("Managed by TLP, asusd"));
+    }
+
+    #[test]
+    fn undervolt_text_uses_a_real_minus() {
+        assert_eq!(undervolt_text(-10), "\u{2212}10");
+        assert_eq!(undervolt_text(0), "0");
+    }
+
     #[test]
     fn settings_labels_are_plain() {
         let full = include_str!("view.rs");
@@ -1088,13 +1619,15 @@ mod tests {
         ] {
             let src = &full[..full.find("#[cfg(test)]").unwrap()];
             let literals: Vec<&str> = src.split('"').skip(1).step_by(2).collect();
+            // About keeps its "SMU access" row and the ryzen_smu credit.
+            let smu = if name == "about.rs" { "" } else { "smu" };
             for lit in literals {
                 let l = lit.to_lowercase();
                 for banned in [
-                    "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒",
+                    "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒", smu,
                 ] {
                     assert!(
-                        !l.contains(banned),
+                        banned.is_empty() || !l.contains(banned),
                         "{name} UI text {lit:?} contains {banned:?}"
                     );
                 }

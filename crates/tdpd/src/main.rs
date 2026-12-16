@@ -7,14 +7,36 @@ mod state;
 
 use anyhow::Context;
 use clap::Parser;
-use daemon::Daemon;
+use daemon::{Daemon, Host};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+use tdp_core::access::{self, PowerAccess};
 use tdp_core::backend::{Backend, DryRun, Ryzenadj};
+use tdp_core::{cpu, locks};
 use tdp_core::{power, resume, sensors};
 
 const TICK: Duration = Duration::from_secs(2);
+
+/// The real machine, rooted at `/`.
+struct SystemHost {
+    dgpu: bool,
+}
+
+impl Host for SystemHost {
+    fn root(&self) -> &std::path::Path {
+        std::path::Path::new("/")
+    }
+    fn active_units(&mut self, units: &[&str]) -> Vec<String> {
+        locks::active_units(units)
+    }
+    fn power_access(&mut self) -> PowerAccess {
+        access::detect(std::path::Path::new("/"))
+    }
+    fn dgpu(&self) -> bool {
+        self.dgpu
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -72,6 +94,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         args.state_dir.join("state.json"),
         cpu,
         backend,
+        Box::new(SystemHost {
+            dgpu: cpu::amd_gpu_count(std::path::Path::new("/")) >= 2,
+        }),
         args.dry_run,
     )?;
 

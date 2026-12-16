@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The project is now called ryzen-power-manager, since it tunes more than
+  power limits. The config moved to `/etc/ryzen-power-manager/config.toml`
+  and the state to `/var/lib/ryzen-power-manager`; the package and
+  `install.sh` move an existing install over. The `tdpd`, `tdpctl`,
+  `tdp-gui` and `tdp-tray` commands, `tdpd.service` and the `tdp` group keep
+  their names.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added
@@ -180,10 +189,10 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v1.0.0
-[0.1.4]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.4
-[0.1.3]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.3
-[0.1.2]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.2
-[0.1.1]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.1
-[0.1.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.0
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v1.0.0
+[0.1.4]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.4
+[0.1.3]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.3
+[0.1.2]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.2
+[0.1.1]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.1
+[0.1.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.0

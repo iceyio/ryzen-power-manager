@@ -2,7 +2,7 @@
 //! changes and saving.
 
 use crate::actions::{self, Cmd};
-use crate::edit::{self, EditError, Field};
+use crate::edit::{self, EditError, Field, Opt, Stock};
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
 use iced::futures::channel::oneshot;
@@ -10,8 +10,9 @@ use iced::theme::Palette;
 use iced::{Color, Subscription, Task, Theme, keyboard, system, time, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tdp_core::config::Config;
+use tdp_core::config::{Config, Profile};
 use tdp_core::cpu::CpuClass;
+use tdp_core::cpufreq::Setting;
 use tdp_core::envelope::Envelope;
 use tdp_core::health::{self, Check, State};
 use tdp_core::ipc::{Request, Response, Status, call};
@@ -55,6 +56,16 @@ pub struct App {
     /// Some only while it differs from the loaded config.
     pub draft: Option<Config>,
     pub selected: String,
+    /// The profile editor's section tab; back to Power on each Select.
+    pub section: Section,
+    /// A value being typed into a slider row's box.
+    pub value_edit: Option<ValueEdit>,
+    /// Whether the tray starts at login; `None` until read.
+    pub autostart: Option<bool>,
+    /// The machine's stock CPU settings, from the first daemon status.
+    pub stock: Stock,
+    /// Whether `stock` came from the daemon yet.
+    stock_known: bool,
     /// (old name, text field)
     pub renaming: Option<(String, String)>,
     pub status: Result<Status, String>,
@@ -94,6 +105,35 @@ pub struct App {
     close_id: Option<window::Id>,
 }
 
+/// The slider rows whose value can be typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKey {
+    Field(Field),
+    Opt(Opt),
+    MaxClock,
+    Undervolt,
+}
+
+/// Text being typed into a value box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueEdit {
+    pub key: ValueKey,
+    pub text: String,
+    /// The last keystroke.
+    pub at: Instant,
+}
+
+/// How long typing stops before an out-of-range value snaps into range.
+pub const TYPING_PAUSE: Duration = Duration::from_millis(1500);
+
+/// The profile editor's section tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Power,
+    Cpu,
+    Graphics,
+}
+
 /// The daemon's graphs as `(seconds ago, value)` pairs.
 #[derive(Debug, Clone, Default)]
 pub struct Readings {
@@ -117,6 +157,8 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
     Repair(Option<Vec<(Check, State)>>),
+    /// Asks before Repair adds iomem=relaxed; holds the Repair checks.
+    AllowPowerLimits(Vec<(Check, State)>),
     Logs(Log),
     Uninstall,
     Reset,
@@ -130,6 +172,8 @@ pub enum Log {
     Text(String),
 }
 
+// A status reply arrives every couple of seconds; boxing it buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Message {
     Tab(Tab),
@@ -150,6 +194,19 @@ pub enum Message {
     Delete(String),
     Reset,
     SetField(Field, u32),
+    Section(Section),
+    SetChoice(Setting, String),
+    SetBoost(bool),
+    SetMaxClock(u32),
+    SetUndervolt(i32),
+    SetOpt(Opt, Option<u32>),
+    /// Text typed into a slider row's value box.
+    ValueText(ValueKey, String),
+    /// Enter in a value box.
+    ValueCommit,
+    SetAutostart(bool),
+    AutostartState(Option<bool>),
+    AutostartSet(Result<Option<bool>, String>),
     SetAc(String),
     SetBattery(String),
     SetLowBattery(Option<String>),
@@ -173,12 +230,23 @@ pub enum Message {
     ConfirmReset,
     Checked(Vec<(Check, State)>),
     Fix,
+    /// Confirms the power limits fix in the `AllowPowerLimits` dialog.
+    AllowPowerLimits,
+    /// Fixes the other problems without the power limits fix.
+    SkipPowerLimits,
     CloseDialog,
     ServiceState(&'static str),
     OpenSource,
 }
 
 /// The daemon request a mode control sends.
+/// "Allow power limits?" offers Skip when Repair has more to fix.
+pub fn skip_offered(checks: &[(Check, State)]) -> bool {
+    health::problems(checks)
+        .iter()
+        .any(|c| *c != Check::PowerAccess)
+}
+
 pub fn mode_request(m: &Message, status: &Status) -> Option<Request> {
     match m {
         Message::ModeAuto => Some(Request::Auto),
@@ -263,6 +331,13 @@ fn ask_daemon(req: Request, reply: fn(Result<Status, String>) -> Message) -> Tas
     Task::perform(off_thread(move || daemon(&req)), reply)
 }
 
+fn set_autostart(on: bool) -> Task<Message> {
+    Task::perform(
+        off_thread(move || actions::set_autostart(on).map(|()| actions::read_autostart())),
+        Message::AutostartSet,
+    )
+}
+
 fn read_service_state() -> Task<Message> {
     Task::perform(
         off_thread(actions::read_service_state),
@@ -309,6 +384,11 @@ impl App {
             loaded,
             draft: None,
             selected,
+            section: Section::Power,
+            value_edit: None,
+            autostart: None,
+            stock: Stock::default(),
+            stock_known: false,
             renaming: None,
             status: Err("Connecting to the daemon".into()),
             temp: History::new(monitor::TEMP_SAMPLES),
@@ -343,6 +423,7 @@ impl App {
     }
 
     pub fn boot() -> (Self, Task<Message>) {
+        actions::ensure_tray();
         let cpu = tdp_core::cpu::detect().ok();
         let class = cpu.as_ref().map_or(CpuClass::Unknown, |c| c.class);
         let prefs_path = prefs::prefs_path(
@@ -465,6 +546,9 @@ impl App {
     fn reload(&mut self) {
         self.loaded = load(&self.config_path, self.class);
         self.draft = None;
+        if self.stock_known {
+            self.fill_stock();
+        }
         self.renaming = None;
         if let Ok(l) = &self.loaded
             && !l.cfg.profiles.contains_key(&self.selected)
@@ -589,6 +673,7 @@ impl App {
             Message::Select(name) => {
                 self.selected = name;
                 self.renaming = None;
+                self.section = Section::Power;
             }
             Message::New => {
                 let from = self.selected.clone();
@@ -612,9 +697,20 @@ impl App {
                 }
             }
             Message::Reset => {
-                let sel = self.selected.clone();
-                self.edit(|c| edit::reset(c, &sel));
+                let (sel, stock) = (self.selected.clone(), self.stock.clone());
+                self.edit(|c| edit::reset(c, &sel, &stock));
             }
+            Message::Section(s) => self.section = s,
+            Message::SetChoice(setting, v) => self.edit_selected(|p| match setting {
+                Setting::PowerMode => p.power_mode = Some(v),
+                Setting::EnergyPref => p.energy_pref = Some(v),
+                Setting::Governor => p.governor = Some(v),
+                Setting::Boost | Setting::MaxClock => {}
+            }),
+            Message::SetBoost(on) => self.edit_selected(|p| p.boost = Some(on)),
+            Message::SetMaxClock(mhz) => self.edit_selected(|p| p.max_clock_mhz = Some(mhz)),
+            Message::SetUndervolt(n) => self.edit_selected(|p| p.undervolt = Some(n)),
+            Message::SetOpt(o, v) => self.edit_selected(|p| edit::set_opt(p, o, v)),
             Message::SetField(f, v) => {
                 let (Ok(loaded), sel) = (&self.loaded, self.selected.clone()) else {
                     return;
@@ -627,6 +723,113 @@ impl App {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// Applies the typed value, clamped like its slider; text that isn't a
+    /// number is dropped.
+    fn commit_value(&mut self) {
+        if let Some(e) = self.value_edit.take() {
+            self.apply_typed(e.key, &e.text, false);
+        }
+    }
+
+    fn type_value(&mut self, key: ValueKey, text: String) {
+        self.apply_typed(key, &text, true);
+        self.value_edit = Some(ValueEdit {
+            key,
+            text,
+            at: Instant::now(),
+        });
+    }
+
+    /// Once typing stops, an out-of-range value snaps into range.
+    fn commit_after_pause(&mut self) {
+        if self
+            .value_edit
+            .as_ref()
+            .is_some_and(|e| e.at.elapsed() >= TYPING_PAUSE)
+        {
+            self.commit_value();
+        }
+    }
+
+    /// Sets the setting from typed text. `live` (still typing) applies only
+    /// values inside the slider's range, so "1" on the way to "18" waits.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and clamped to the slider's range first"
+    )]
+    fn apply_typed(&mut self, key: ValueKey, text: &str, live: bool) {
+        let Ok(loaded) = &self.loaded else {
+            return;
+        };
+        let env = loaded.env;
+        let Ok(n) = text.trim().replace('\u{2212}', "-").parse::<f64>() else {
+            return;
+        };
+        let span = |r: std::ops::RangeInclusive<u32>| (f64::from(*r.start()), f64::from(*r.end()));
+        let (n, (lo, hi)) = match key {
+            ValueKey::Field(f) => (n.round(), span(edit::field_range(f, &env))),
+            ValueKey::Opt(o) => (n.round(), span(edit::opt_range(o, &env))),
+            ValueKey::MaxClock => {
+                let clock = self
+                    .status
+                    .as_ref()
+                    .ok()
+                    .and_then(|s| s.capabilities.cpu.clock_mhz);
+                let Some((lo, hi)) = clock else {
+                    return;
+                };
+                ((n * 1000.0).round(), span(lo..=hi))
+            }
+            ValueKey::Undervolt => (n.round(), (f64::from(env.undervolt_min), 0.0)),
+        };
+        if !n.is_finite() || (live && !(lo..=hi).contains(&n)) {
+            return;
+        }
+        let v = n.clamp(lo, hi);
+        match key {
+            ValueKey::Field(f) => self.edit_selected(|p| edit::set_field(p, f, v as u32, &env)),
+            ValueKey::Opt(o) => self.edit_selected(|p| edit::set_opt(p, o, Some(v as u32))),
+            ValueKey::MaxClock => self.edit_selected(|p| p.max_clock_mhz = Some(v as u32)),
+            ValueKey::Undervolt => self.edit_selected(|p| p.undervolt = Some(v as i32)),
+        }
+    }
+
+    fn on_status(&mut self, r: Result<Status, String>) {
+        if let Ok(s) = &r {
+            if s.mode == Mode::Auto {
+                self.repin = None;
+            }
+            if !self.stock_known {
+                self.stock = edit::stock(s);
+                self.stock_known = true;
+                self.fill_stock();
+            }
+        }
+        self.status = r;
+    }
+
+    fn edit_selected(&mut self, f: impl FnOnce(&mut Profile)) {
+        let sel = self.selected.clone();
+        self.edit(|c| {
+            f(c.profiles.get_mut(&sel).ok_or(EditError::Missing)?);
+            Ok(())
+        });
+    }
+
+    /// Fills the stock CPU settings into the loaded config and the draft,
+    /// so the editor shows real values without the config turning dirty.
+    fn fill_stock(&mut self) {
+        let Ok(loaded) = &mut self.loaded else {
+            return;
+        };
+        edit::fill_stock(&mut loaded.cfg, &self.stock);
+        if let Some(mut d) = self.draft.take() {
+            edit::fill_stock(&mut d, &self.stock);
+            self.draft = (d != loaded.cfg).then_some(d);
         }
     }
 
@@ -670,6 +873,10 @@ impl App {
         let mut cfg = Config::builtin();
         cfg.advanced = loaded.cfg.advanced.clone();
         cfg.envelope = loaded.cfg.envelope.clone();
+        if self.stock_known {
+            // The loaded config was filled too; compare like with like.
+            edit::fill_stock(&mut cfg, &self.stock);
+        }
         let undo = (self.draft.clone(), self.selected.clone(), self.repin.take());
         if !cfg.profiles.contains_key(&self.selected) {
             self.selected = first_profile(&cfg);
@@ -788,8 +995,25 @@ impl App {
                     *r = Some(c);
                 }
             }
-            Message::Fix => {
-                if !self.locked() && matches!(self.dialog, Some(Dialog::Repair(_))) {
+            Message::Fix if !self.locked() => {
+                if let Some(Dialog::Repair(checks)) = &self.dialog {
+                    let checks = checks.clone().unwrap_or_default();
+                    if health::problems(&checks).contains(&Check::PowerAccess) {
+                        self.dialog = Some(Dialog::AllowPowerLimits(checks));
+                        return Task::none();
+                    }
+                    return self.run_admin(Action::Repair, Cmd::Repair);
+                }
+            }
+            Message::AllowPowerLimits if !self.locked() => {
+                if let Some(Dialog::AllowPowerLimits(checks)) = self.dialog.take() {
+                    self.dialog = Some(Dialog::Repair(Some(checks)));
+                    return self.run_admin(Action::Repair, Cmd::RepairAllowBootFix);
+                }
+            }
+            Message::SkipPowerLimits if !self.locked() => {
+                if let Some(Dialog::AllowPowerLimits(checks)) = self.dialog.take() {
+                    self.dialog = Some(Dialog::Repair(Some(checks)));
                     return self.run_admin(Action::Repair, Cmd::Repair);
                 }
             }
@@ -827,7 +1051,10 @@ impl App {
         }
         self.tab = t;
         if t == Tab::Settings {
-            return read_service_state();
+            return Task::batch([
+                read_service_state(),
+                Task::perform(off_thread(actions::read_autostart), Message::AutostartState),
+            ]);
         }
         if changed && t == Tab::Status {
             return Task::perform(off_thread(daemon_history), Message::History);
@@ -846,23 +1073,49 @@ impl App {
         Task::batch(tasks)
     }
 
-    pub fn update(&mut self, m: Message) -> Task<Message> {
+    /// A typed value applies on Enter or when the user moves on; moving its
+    /// slider instead drops it.
+    fn settle_value_edit(&mut self, m: &Message) {
         match m {
+            Message::SetField(..)
+            | Message::SetOpt(..)
+            | Message::SetMaxClock(_)
+            | Message::SetUndervolt(_)
+            | Message::Discard => self.value_edit = None,
+            Message::Save
+            | Message::Select(_)
+            | Message::Section(_)
+            | Message::Tab(_)
+            | Message::New
+            | Message::Reset
+            | Message::ValueCommit => self.commit_value(),
+            Message::ValueText(k, _) if self.value_edit.as_ref().is_some_and(|e| e.key != *k) => {
+                self.commit_value();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn update(&mut self, m: Message) -> Task<Message> {
+        self.settle_value_edit(&m);
+        match m {
+            Message::ValueText(key, text) => self.type_value(key, text),
+            Message::SetAutostart(on) => return set_autostart(on),
+            Message::AutostartState(on) | Message::AutostartSet(Ok(on)) => self.autostart = on,
+            Message::AutostartSet(Err(e)) => {
+                self.notice = Some(format!("Cannot change Start at login: {e}"));
+            }
             Message::StartRename(name) => {
                 self.renaming = Some((name.clone(), name));
                 return iced::widget::operation::focus(RENAME_ID);
             }
             Message::Tab(t) => return self.switch_tab(t),
-            Message::SensorTick => self.sample_locally(),
-            Message::StatusTick => return self.status_tick(),
-            Message::Status(r) => {
-                if let Ok(s) = &r
-                    && s.mode == Mode::Auto
-                {
-                    self.repin = None;
-                }
-                self.status = r;
+            Message::SensorTick => {
+                self.commit_after_pause();
+                self.sample_locally();
             }
+            Message::StatusTick => return self.status_tick(),
+            Message::Status(r) => self.on_status(r),
             Message::History(r) => self.history(r),
             Message::ModeAuto | Message::ModeManual | Message::PickManual(_) => {
                 if let Some(req) = self.status.as_ref().ok().and_then(|s| mode_request(&m, s)) {
@@ -875,7 +1128,13 @@ impl App {
             | Message::RenameCommit
             | Message::Delete(_)
             | Message::Reset
-            | Message::SetField(..)) => self.update_profile(m),
+            | Message::SetField(..)
+            | Message::Section(_)
+            | Message::SetChoice(..)
+            | Message::SetBoost(_)
+            | Message::SetMaxClock(_)
+            | Message::SetUndervolt(_)
+            | Message::SetOpt(..)) => self.update_profile(m),
             Message::SetAc(p) => self.set_daemon(|d| d.ac_profile = p),
             Message::SetBattery(p) => self.set_daemon(|d| d.battery_profile = p),
             Message::SetLowBattery(p) => {
@@ -902,7 +1161,7 @@ impl App {
                 self.repin = None;
                 self.notice = None;
             }
-            Message::Discard => {}
+            Message::ValueCommit | Message::Discard => {}
             Message::Save => return self.save(),
             Message::Saved(outcome) => return self.saved(&outcome),
             Message::Reload => {
@@ -925,6 +1184,8 @@ impl App {
             | Message::ConfirmReset
             | Message::Checked(_)
             | Message::Fix
+            | Message::AllowPowerLimits
+            | Message::SkipPowerLimits
             | Message::CloseDialog
             | Message::ServiceState(_)) => return self.update_action(m),
             Message::ConfirmClose(close) => {
@@ -979,7 +1240,73 @@ mod tests {
             apply_pending: false,
             info: None,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         }
+    }
+
+    fn status_with_caps() -> Status {
+        let mut s = sample_status(Mode::Auto, "balanced");
+        s.capabilities.cpu.governors = vec!["ondemand".into(), "performance".into()];
+        s.capabilities.cpu.clock_mhz = Some((1400, 3700));
+        s.stock_governor = Some("ondemand".into());
+        s
+    }
+
+    #[test]
+    fn fill_on_first_status_is_not_dirty() {
+        let mut a = app();
+        send(&mut a, Message::Status(Ok(status_with_caps())));
+        assert!(!a.is_dirty());
+        let p = &a.config().unwrap().profiles["balanced"];
+        assert_eq!(p.governor.as_deref(), Some("ondemand"));
+        assert_eq!(
+            (p.boost, p.undervolt, p.max_clock_mhz),
+            (Some(true), Some(0), Some(3700))
+        );
+        // An edit made before the first status keeps the draft dirty and filled.
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        send(&mut a, Message::SetField(Field::PowerLimit, 18));
+        send(&mut a, Message::Status(Ok(status_with_caps())));
+        assert!(a.is_dirty());
+        assert_eq!(
+            a.draft.as_ref().unwrap().profiles["balanced"]
+                .governor
+                .as_deref(),
+            Some("ondemand")
+        );
+        send(
+            &mut a,
+            Message::SetChoice(Setting::Governor, "performance".into()),
+        );
+        send(&mut a, Message::SetBoost(false));
+        send(&mut a, Message::SetMaxClock(2400));
+        send(&mut a, Message::SetUndervolt(-5));
+        send(&mut a, Message::SetOpt(Opt::SkinTemp, Some(45)));
+        let p = &a.draft.as_ref().unwrap().profiles["balanced"];
+        assert_eq!(p.governor.as_deref(), Some("performance"));
+        assert_eq!(
+            (p.boost, p.max_clock_mhz, p.undervolt, p.skin_temp_c),
+            (Some(false), Some(2400), Some(-5), Some(45))
+        );
+    }
+
+    #[test]
+    fn select_resets_section() {
+        let mut a = app();
+        send(&mut a, Message::Section(Section::Cpu));
+        assert_eq!(a.section, Section::Cpu);
+        send(&mut a, Message::Section(Section::Graphics));
+        assert_eq!(a.section, Section::Graphics);
+        send(&mut a, Message::Select("turbo".into()));
+        assert_eq!(a.section, Section::Power);
     }
 
     #[test]
@@ -1324,7 +1651,8 @@ mod tests {
     fn service_state_read_on_settings_and_after_actions() {
         let mut a = app();
         assert_eq!(a.update(Message::Tab(Tab::Status)).units(), 0);
-        assert_eq!(a.update(Message::Tab(Tab::Settings)).units(), 1);
+        // The service state and Start at login.
+        assert_eq!(a.update(Message::Tab(Tab::Settings)).units(), 2);
         let t = a.update(Message::ActionDone(Action::Restart, SaveOutcome::Saved));
         assert_eq!(t.units(), 1);
     }
@@ -1424,6 +1752,133 @@ mod tests {
         );
         assert!(a.loaded.is_ok());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn typed(a: &mut App, key: ValueKey, text: &str) {
+        send(a, Message::ValueText(key, text.into()));
+        send(a, Message::ValueCommit);
+    }
+
+    fn balanced(a: &App) -> &tdp_core::config::Profile {
+        &a.config().unwrap().profiles["balanced"]
+    }
+
+    #[test]
+    fn typed_value_applies_while_typing() {
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        let key = ValueKey::Field(Field::PowerLimit);
+        send(&mut a, Message::ValueText(key, "1".into()));
+        assert_eq!(balanced(&a).stapm_w, 15, "1 W is out of range: wait");
+        send(&mut a, Message::ValueText(key, "18".into()));
+        assert_eq!(balanced(&a).stapm_w, 18, "no Enter needed");
+        assert!(a.value_edit.is_some(), "the box keeps what was typed");
+        typed(&mut a, ValueKey::Opt(Opt::GfxMax), "800");
+        assert_eq!(balanced(&a).gfx_max_mhz, Some(800));
+    }
+
+    #[test]
+    fn out_of_range_value_snaps_after_a_pause_or_enter() {
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        let key = ValueKey::Field(Field::PowerLimit);
+        send(&mut a, Message::ValueText(key, "99".into()));
+        send(&mut a, Message::SensorTick);
+        assert_eq!(balanced(&a).stapm_w, 15, "still typing");
+        a.value_edit.as_mut().unwrap().at -= TYPING_PAUSE;
+        send(&mut a, Message::SensorTick);
+        assert_eq!(balanced(&a).stapm_w, 25);
+        assert_eq!(a.value_edit, None);
+        typed(&mut a, key, "abc");
+        assert_eq!(balanced(&a).stapm_w, 25);
+        assert_eq!(a.value_edit, None);
+    }
+
+    #[test]
+    fn typed_clock_and_undervolt() {
+        let mut a = app();
+        send(&mut a, Message::Status(Ok(status_with_caps())));
+        send(&mut a, Message::Select("balanced".into()));
+        typed(&mut a, ValueKey::MaxClock, "1.6");
+        assert_eq!(balanced(&a).max_clock_mhz, Some(1600));
+        typed(&mut a, ValueKey::MaxClock, "9");
+        assert_eq!(balanced(&a).max_clock_mhz, Some(3700));
+        typed(&mut a, ValueKey::Undervolt, "\u{2212}12");
+        assert_eq!(balanced(&a).undervolt, Some(-12));
+        typed(&mut a, ValueKey::Undervolt, "-40");
+        assert_eq!(balanced(&a).undervolt, Some(-30));
+    }
+
+    #[test]
+    fn pending_edit_commits_on_navigation_and_slider_wins() {
+        let mut a = app();
+        send(&mut a, Message::Select("balanced".into()));
+        send(
+            &mut a,
+            Message::ValueText(ValueKey::Field(Field::TempLimit), "80".into()),
+        );
+        send(&mut a, Message::Section(Section::Cpu));
+        assert_eq!(balanced(&a).temp_c, 80);
+        send(
+            &mut a,
+            Message::ValueText(ValueKey::Field(Field::TempLimit), "70".into()),
+        );
+        send(&mut a, Message::SetField(Field::TempLimit, 85));
+        assert_eq!(balanced(&a).temp_c, 85);
+        assert_eq!(a.value_edit, None);
+    }
+
+    #[test]
+    fn autostart_state_shown() {
+        let mut a = app();
+        assert_eq!(a.autostart, None);
+        send(&mut a, Message::AutostartState(Some(false)));
+        assert_eq!(a.autostart, Some(false));
+    }
+
+    #[test]
+    fn fix_needs_confirm_for_power_access() {
+        let mut a = app();
+        let checks = vec![
+            (Check::ServiceRunning, State::Ok),
+            (Check::PowerAccess, State::Problem),
+        ];
+        a.dialog = Some(Dialog::Repair(Some(checks.clone())));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.dialog, Some(Dialog::AllowPowerLimits(checks.clone())));
+        assert_eq!(a.busy, None);
+        send(&mut a, Message::AllowPowerLimits);
+        assert_eq!(a.busy, Some(Action::Repair));
+        assert_eq!(a.dialog, Some(Dialog::Repair(Some(checks))));
+        // Without a power access problem Fix runs straight away.
+        let mut a = app();
+        a.dialog = Some(Dialog::Repair(Some(vec![(
+            Check::ServiceRunning,
+            State::Problem,
+        )])));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.busy, Some(Action::Repair));
+    }
+
+    #[test]
+    fn skip_fixes_the_rest_without_the_boot_loader() {
+        let checks = vec![
+            (Check::ServiceRunning, State::Problem),
+            (Check::PowerAccess, State::Problem),
+        ];
+        assert!(skip_offered(&checks));
+        assert!(!skip_offered(&[(Check::PowerAccess, State::Problem)]));
+        assert!(!skip_offered(&[
+            (Check::PowerAccess, State::Problem),
+            (Check::PowerTable, State::Problem),
+        ]));
+        let mut a = app();
+        a.dialog = Some(Dialog::Repair(Some(checks.clone())));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.dialog, Some(Dialog::AllowPowerLimits(checks.clone())));
+        send(&mut a, Message::SkipPowerLimits);
+        assert_eq!(a.busy, Some(Action::Repair));
+        assert_eq!(a.dialog, Some(Dialog::Repair(Some(checks))));
     }
 
     #[test]

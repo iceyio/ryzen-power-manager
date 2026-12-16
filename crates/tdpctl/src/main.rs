@@ -17,7 +17,7 @@ use tdp_core::ipc::{self, Request, Response};
 use tdp_core::validate::{effective_envelope, validate_for_cpu};
 
 #[derive(Parser)]
-#[command(version, about = "Control the ryzen-tdp-manager daemon")]
+#[command(version, about = "Control the ryzen-power-manager daemon")]
 struct Cli {
     /// Daemon socket.
     #[arg(long, global = true, default_value = tdp_core::DEFAULT_SOCKET_PATH)]
@@ -45,7 +45,7 @@ enum Command {
     Reload,
     /// Show the CPU class and its envelope (no daemon needed).
     Detect {
-        /// Config whose [envelope] overrides to include [default: /etc/ryzen-tdp-manager/config.toml].
+        /// Config whose [envelope] overrides to include [default: /etc/ryzen-power-manager/config.toml].
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -56,11 +56,15 @@ enum Command {
     },
     /// Write a new config from stdin and reload the daemon (used by tdp-gui through pkexec).
     ApplyConfig,
-    /// Fix a broken config, the service and the tdp group (root; used by tdp-gui through pkexec).
-    Repair,
+    /// Fix a broken config, the service, the tdp group and power-limit access (root; used by tdp-gui through pkexec).
+    Repair {
+        /// Add iomem=relaxed to the boot loader without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Restart tdpd.service (root; used by tdp-gui through pkexec).
     Restart,
-    /// Remove ryzen-tdp-manager from this system (root; used by tdp-gui through pkexec).
+    /// Remove ryzen-power-manager from this system (root; used by tdp-gui through pkexec).
     Uninstall {
         /// Do not ask for confirmation.
         #[arg(long)]
@@ -77,7 +81,10 @@ fn pkexec_allows(cmd: &Command, pkexec_uid: Option<&std::ffi::OsStr>) -> bool {
     pkexec_uid.is_none()
         || matches!(
             cmd,
-            Command::ApplyConfig | Command::Repair | Command::Restart | Command::Uninstall { .. }
+            Command::ApplyConfig
+                | Command::Repair { .. }
+                | Command::Restart
+                | Command::Uninstall { .. }
         )
 }
 
@@ -105,10 +112,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Auto => Request::Auto,
         Command::Reapply => Request::Reapply,
         Command::Reload => Request::Reload,
-        Command::Detect { config } => return detect(config.as_deref(), cli.json),
+        Command::Detect { config } => return detect(config.as_deref(), &cli.socket, cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
         Command::ApplyConfig => return apply_config(),
-        Command::Repair => return repair(),
+        Command::Repair { yes } => return repair(yes, &cli.socket),
         Command::Restart => return restart(),
         Command::Uninstall { yes } => return uninstall(yes),
     };
@@ -128,7 +135,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if cli.json {
                 print_json(&s);
             } else {
-                print!("{}", output::status(&s, show_info, tdp_core::now_unix()));
+                let profile = Config::load(std::path::Path::new(tdp_core::DEFAULT_CONFIG_PATH))
+                    .ok()
+                    .and_then(|c| c.profiles.get(&s.active_profile).cloned());
+                let now = tdp_core::now_unix();
+                print!("{}", output::status(&s, show_info, now, profile.as_ref()));
             }
             // A failed apply after a command the user just gave is an error.
             // While an apply is pending, last_apply is the previous one.
@@ -157,6 +168,9 @@ struct DetectReport {
     /// Where envelope overrides came from, if any.
     config: Option<String>,
     note: Option<String>,
+    /// The chip family, when the daemon knows it.
+    family: Option<String>,
+    cpufreq_driver: Option<String>,
 }
 
 fn build_detect_report(
@@ -186,16 +200,28 @@ fn build_detect_report(
         envelope,
         config,
         note,
+        family: None,
+        cpufreq_driver: None,
     })
 }
 
-fn detect(config_path: Option<&std::path::Path>, json: bool) -> anyhow::Result<ExitCode> {
+fn detect(
+    config_path: Option<&std::path::Path>,
+    socket: &std::path::Path,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
     let cpu = tdp_core::cpu::detect()?;
-    let report = build_detect_report(
+    let mut report = build_detect_report(
         config_path,
         std::path::Path::new(tdp_core::DEFAULT_CONFIG_PATH),
         cpu,
     )?;
+    // The daemon reads the family from ryzenadj; without it there is none.
+    report.family = match ipc::call(socket, &Request::Status { info: false }) {
+        Ok(Response::Status(s)) => s.cpu_family,
+        _ => None,
+    };
+    report.cpufreq_driver = tdp_core::cpufreq::read_caps(std::path::Path::new("/")).driver;
     if json {
         print_json(&report);
     } else {
@@ -281,7 +307,46 @@ fn apply_config() -> anyhow::Result<ExitCode> {
     })
 }
 
-fn repair() -> anyhow::Result<ExitCode> {
+/// Asks on the terminal. Anything but `y` is no.
+fn confirm(question: &str) -> anyhow::Result<bool> {
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y"))
+}
+
+/// Through pkexec, tdp-gui has already asked.
+fn must_ask(yes: bool) -> bool {
+    !yes && std::env::var_os("PKEXEC_UID").is_none() && std::io::stdin().is_terminal()
+}
+
+/// Whether repair offers the boot loader change: access is not set up, the
+/// limits did not apply without it (or the daemon can't say), and a tool
+/// can make the change.
+fn boot_fix_applies(
+    access: tdp_core::access::PowerAccess,
+    limits_ok: Option<bool>,
+    can_edit_boot: bool,
+) -> bool {
+    access == tdp_core::access::PowerAccess::NotSetUp && limits_ok != Some(true) && can_edit_boot
+}
+
+/// Consent for the boot loader change: `--yes`, or `y` typed at a terminal.
+/// pkexec alone is no consent: tdp-gui passes `--yes` only after asking.
+fn boot_fix_consent(
+    applies: bool,
+    yes: bool,
+    tty: bool,
+    ask: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    if !applies || yes {
+        return Ok(applies);
+    }
+    if tty { ask() } else { Ok(false) }
+}
+
+fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
     if !is_root() {
         eprintln!("error: repair must run as root (through pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
@@ -289,10 +354,24 @@ fn repair() -> anyhow::Result<ExitCode> {
     let paths = admin::Paths::system();
     let class = tdp_core::cpu::detect()?.class;
     let user = admin::invoking_user();
+    // Only offer the fix when a tool can apply it (the Repair row's rule).
+    let access = tdp_core::access::detect(&paths.root);
+    let limits_ok = match ipc::call(socket, &Request::Status { info: false }) {
+        Ok(Response::Status(s)) => s.limits_ok(),
+        _ => None,
+    };
+    let applies = boot_fix_applies(access, limits_ok, paths.can_edit_boot());
+    let kernel_param = boot_fix_consent(applies, yes, std::io::stdin().is_terminal(), || {
+        confirm(
+            "Add iomem=relaxed to the boot loader? It lets root map more physical memory through /dev/mem.",
+        )
+    })?;
     let fixed = admin::repair(
         &paths,
         user.as_deref().map_err(String::as_str),
         class,
+        kernel_param,
+        access,
         &mut admin::SystemRunner,
     )?;
     if fixed.is_empty() {
@@ -319,23 +398,15 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
         eprintln!("error: uninstall must run as root (use sudo or pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
     }
-    // Through pkexec, tdp-gui has already asked.
-    let ask = !yes && std::env::var_os("PKEXEC_UID").is_none() && std::io::stdin().is_terminal();
-    if ask {
-        eprint!("Uninstall ryzen-tdp-manager? [y/N] ");
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
-        if !matches!(answer.trim(), "y" | "Y") {
-            return Ok(ExitCode::FAILURE);
-        }
+    if must_ask(yes) && !confirm("Uninstall ryzen-power-manager?")? {
+        return Ok(ExitCode::FAILURE);
     }
     admin::uninstall(
         &admin::Paths::system(),
         &std::env::current_exe()?,
         &mut admin::SystemRunner,
     )?;
-    println!("ryzen-tdp-manager was uninstalled");
+    println!("ryzen-power-manager was uninstalled");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -366,10 +437,33 @@ mod tests {
     }
 
     #[test]
+    fn boot_fix_only_when_limits_did_not_apply() {
+        use tdp_core::access::PowerAccess::{Available, NotSetUp};
+        assert!(boot_fix_applies(NotSetUp, None, true), "service down");
+        assert!(boot_fix_applies(NotSetUp, Some(false), true));
+        assert!(!boot_fix_applies(NotSetUp, Some(true), true));
+        assert!(!boot_fix_applies(NotSetUp, None, false), "no tool");
+        assert!(!boot_fix_applies(Available, Some(false), true));
+    }
+
+    #[test]
+    fn boot_fix_needs_yes_or_a_typed_y() {
+        let never = || -> anyhow::Result<bool> { panic!("must not ask") };
+        // Through pkexec (tdp-gui) without --yes: no terminal, no consent.
+        assert!(!boot_fix_consent(true, false, false, never).unwrap());
+        assert!(boot_fix_consent(true, true, false, never).unwrap());
+        assert!(boot_fix_consent(true, true, true, never).unwrap());
+        assert!(boot_fix_consent(true, false, true, || Ok(true)).unwrap());
+        assert!(!boot_fix_consent(true, false, true, || Ok(false)).unwrap());
+        assert!(!boot_fix_consent(false, true, true, never).unwrap());
+    }
+
+    #[test]
     fn pkexec_runs_only_admin_commands() {
         let uid = Some(std::ffi::OsStr::new("1000"));
         assert!(pkexec_allows(&Command::ApplyConfig, uid));
-        assert!(pkexec_allows(&Command::Repair, uid));
+        assert!(pkexec_allows(&Command::Repair { yes: false }, uid));
+        assert!(pkexec_allows(&Command::Repair { yes: true }, uid));
         assert!(pkexec_allows(&Command::Restart, uid));
         assert!(pkexec_allows(&Command::Uninstall { yes: false }, uid));
         let read_any_file = Command::CheckConfig {
@@ -456,10 +550,19 @@ mod tests {
                 reason: "manual".into(),
                 at_unix: 1,
                 error: Some("boom".into()),
+                ..Default::default()
             }),
             apply_pending: false,
             info: None,
             info_error: None,
+            cpu_family: None,
+            capabilities: tdp_core::ipc::Capabilities::default(),
+            stock_governor: None,
+            stock_power_mode: None,
+            stock_energy_pref: None,
+            stock_boost: None,
+            locks: std::collections::BTreeMap::new(),
+            power_access: None,
         };
         assert_eq!(failed_apply_error(&s, false), Some("boom"));
         assert_eq!(failed_apply_error(&s, true), None);
