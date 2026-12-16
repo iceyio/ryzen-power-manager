@@ -233,19 +233,27 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             }
             ("Repair", repair_rows(checks.as_deref()), b, 520)
         }
-        Dialog::AllowPowerLimits(_) => (
-            "Allow power limits?",
-            text(
-                "This adds iomem=relaxed to your boot loader. It lets root map more physical \
-                 memory through /dev/mem.",
+        Dialog::AllowPowerLimits(checks) => {
+            let mut b = vec![btn("Cancel".into(), secondary_button, Message::CloseDialog)];
+            if crate::app::skip_offered(checks) {
+                b.push(btn(
+                    "Skip".into(),
+                    secondary_button,
+                    Message::SkipPowerLimits,
+                ));
+            }
+            b.push(btn("Fix".into(), primary_button, Message::AllowPowerLimits));
+            (
+                "Allow power limits?",
+                text(
+                    "This adds iomem=relaxed to your boot loader. It lets root map more \
+                     physical memory through /dev/mem.",
+                )
+                .into(),
+                b,
+                520,
             )
-            .into(),
-            vec![
-                btn("Cancel".into(), secondary_button, Message::CloseDialog),
-                btn("Fix".into(), primary_button, Message::AllowPowerLimits),
-            ],
-            520,
-        ),
+        }
         Dialog::Logs(log) => {
             let body = match log {
                 Log::Loading => text("Loading…").style(muted).into(),

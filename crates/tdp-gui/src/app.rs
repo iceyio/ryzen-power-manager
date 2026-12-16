@@ -200,12 +200,21 @@ pub enum Message {
     Fix,
     /// Confirms the power limits fix in the `AllowPowerLimits` dialog.
     AllowPowerLimits,
+    /// Fixes the other problems without the power limits fix.
+    SkipPowerLimits,
     CloseDialog,
     ServiceState(&'static str),
     OpenSource,
 }
 
 /// The daemon request a mode control sends.
+/// "Allow power limits?" offers Skip when Repair has more to fix.
+pub fn skip_offered(checks: &[(Check, State)]) -> bool {
+    health::problems(checks)
+        .iter()
+        .any(|c| *c != Check::PowerAccess)
+}
+
 pub fn mode_request(m: &Message, status: &Status) -> Option<Request> {
     match m {
         Message::ModeAuto => Some(Request::Auto),
@@ -889,6 +898,12 @@ impl App {
                     return self.run_admin(Action::Repair, Cmd::RepairAllowBootFix);
                 }
             }
+            Message::SkipPowerLimits if !self.locked() => {
+                if let Some(Dialog::AllowPowerLimits(checks)) = self.dialog.take() {
+                    self.dialog = Some(Dialog::Repair(Some(checks)));
+                    return self.run_admin(Action::Repair, Cmd::Repair);
+                }
+            }
             Message::CloseDialog => {
                 if self.busy.is_none() {
                     self.dialog = None;
@@ -1021,6 +1036,7 @@ impl App {
             | Message::Checked(_)
             | Message::Fix
             | Message::AllowPowerLimits
+            | Message::SkipPowerLimits
             | Message::CloseDialog
             | Message::ServiceState(_)) => return self.update_action(m),
             Message::ConfirmClose(close) => {
@@ -1607,6 +1623,27 @@ mod tests {
         )])));
         send(&mut a, Message::Fix);
         assert_eq!(a.busy, Some(Action::Repair));
+    }
+
+    #[test]
+    fn skip_fixes_the_rest_without_the_boot_loader() {
+        let checks = vec![
+            (Check::ServiceRunning, State::Problem),
+            (Check::PowerAccess, State::Problem),
+        ];
+        assert!(skip_offered(&checks));
+        assert!(!skip_offered(&[(Check::PowerAccess, State::Problem)]));
+        assert!(!skip_offered(&[
+            (Check::PowerAccess, State::Problem),
+            (Check::PowerTable, State::Problem),
+        ]));
+        let mut a = app();
+        a.dialog = Some(Dialog::Repair(Some(checks.clone())));
+        send(&mut a, Message::Fix);
+        assert_eq!(a.dialog, Some(Dialog::AllowPowerLimits(checks.clone())));
+        send(&mut a, Message::SkipPowerLimits);
+        assert_eq!(a.busy, Some(Action::Repair));
+        assert_eq!(a.dialog, Some(Dialog::Repair(Some(checks))));
     }
 
     #[test]
