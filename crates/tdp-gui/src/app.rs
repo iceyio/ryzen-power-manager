@@ -886,7 +886,7 @@ impl App {
             Message::AllowPowerLimits if !self.locked() => {
                 if let Some(Dialog::AllowPowerLimits(checks)) = self.dialog.take() {
                     self.dialog = Some(Dialog::Repair(Some(checks)));
-                    return self.run_admin(Action::Repair, Cmd::Repair);
+                    return self.run_admin(Action::Repair, Cmd::RepairAllowBootFix);
                 }
             }
             Message::CloseDialog => {

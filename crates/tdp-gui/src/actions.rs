@@ -15,16 +15,19 @@ const SERVICE: &str = "tdpd.service";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Repair,
+    /// Repair, and add `iomem=relaxed`: only after "Allow power limits?".
+    RepairAllowBootFix,
     Restart,
     Uninstall,
 }
 
 impl Cmd {
-    fn arg(self) -> &'static str {
+    fn args(self) -> &'static [&'static str] {
         match self {
-            Self::Repair => "repair",
-            Self::Restart => "restart",
-            Self::Uninstall => "uninstall",
+            Self::Repair => &["repair"],
+            Self::RepairAllowBootFix => &["repair", "--yes"],
+            Self::Restart => &["restart"],
+            Self::Uninstall => &["uninstall"],
         }
     }
 }
@@ -38,7 +41,7 @@ pub fn precheck(cmd: Cmd, tdpctl: &Path) -> Option<SaveOutcome> {
     }
     Some(match cmd {
         Cmd::Uninstall => SaveOutcome::Saved,
-        Cmd::Repair | Cmd::Restart => {
+        Cmd::Repair | Cmd::RepairAllowBootFix | Cmd::Restart => {
             SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-tdp-manager.".into())
         }
     })
@@ -53,7 +56,7 @@ pub fn run_admin(cmd: Cmd) -> SaveOutcome {
     if let Some(o) = precheck(cmd, &tdpctl) {
         return o;
     }
-    match save::run_pkexec_cmd(&tdpctl, cmd.arg(), &[]) {
+    match save::run_pkexec_cmd(&tdpctl, cmd.args(), &[]) {
         Ok((code, stderr)) => save::outcome(code, &stderr),
         Err(e) => SaveOutcome::Failed(format!("cannot start pkexec: {e}")),
     }
@@ -237,6 +240,12 @@ mod tests {
         };
         assert!(msg.contains("not installed"), "{msg}");
         assert_eq!(precheck(Cmd::Repair, Path::new("/bin/sh")), None);
+    }
+
+    #[test]
+    fn only_the_allow_dialog_passes_yes() {
+        assert_eq!(Cmd::Repair.args(), ["repair"]);
+        assert_eq!(Cmd::RepairAllowBootFix.args(), ["repair", "--yes"]);
     }
 
     #[test]

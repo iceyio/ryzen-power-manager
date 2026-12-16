@@ -78,19 +78,19 @@ pub fn save(expected: &str, cfg: &Config) -> SaveOutcome {
         expected,
         cfg,
         &tdpctl,
-        Box::new(|t, stdin| run_pkexec_cmd(t, "apply-config", stdin)),
+        Box::new(|t, stdin| run_pkexec_cmd(t, &["apply-config"], stdin)),
     )
 }
 
-/// Runs `pkexec <tdpctl> <cmd>` with `stdin`; returns its exit code and stderr.
+/// Runs `pkexec <tdpctl> <args>` with `stdin`; returns its exit code and stderr.
 pub fn run_pkexec_cmd(
     tdpctl: &Path,
-    cmd: &str,
+    args: &[&str],
     stdin: &[u8],
 ) -> std::io::Result<(Option<i32>, String)> {
     let mut child = Command::new("pkexec")
         .arg(tdpctl)
-        .arg(cmd)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

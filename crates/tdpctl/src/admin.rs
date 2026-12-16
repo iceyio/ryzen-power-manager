@@ -436,7 +436,7 @@ mod tests {
             Ok("isaiah"),
             CpuClass::U,
             false,
-            PowerAccess::Available,
+            PowerAccess::NotSetUp,
             &mut r,
         )
         .unwrap();
@@ -460,7 +460,7 @@ mod tests {
             Ok("isaiah"),
             CpuClass::U,
             false,
-            PowerAccess::Available,
+            PowerAccess::NotSetUp,
             &mut r,
         )
         .unwrap();
@@ -548,7 +548,7 @@ mod tests {
             Ok("isaiah"),
             CpuClass::U,
             false,
-            PowerAccess::Available,
+            PowerAccess::NotSetUp,
             &mut r,
         )
         .unwrap();
@@ -751,7 +751,7 @@ mod tests {
             Ok("isaiah"),
             CpuClass::U,
             false,
-            PowerAccess::Available,
+            PowerAccess::NotSetUp,
             &mut r,
         )
         .unwrap();

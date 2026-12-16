@@ -332,6 +332,20 @@ fn boot_fix_applies(
     access == tdp_core::access::PowerAccess::NotSetUp && limits_ok != Some(true) && can_edit_boot
 }
 
+/// Consent for the boot loader change: `--yes`, or `y` typed at a terminal.
+/// pkexec alone is no consent: tdp-gui passes `--yes` only after asking.
+fn boot_fix_consent(
+    applies: bool,
+    yes: bool,
+    tty: bool,
+    ask: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    if !applies || yes {
+        return Ok(applies);
+    }
+    if tty { ask() } else { Ok(false) }
+}
+
 fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
     if !is_root() {
         eprintln!("error: repair must run as root (through pkexec)");
@@ -347,16 +361,11 @@ fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
         _ => None,
     };
     let applies = boot_fix_applies(access, limits_ok, paths.can_edit_boot());
-    // Without a terminal or --yes (and not through pkexec), nobody agreed.
-    let kernel_param = if !applies {
-        false
-    } else if must_ask(yes) {
+    let kernel_param = boot_fix_consent(applies, yes, std::io::stdin().is_terminal(), || {
         confirm(
             "Add iomem=relaxed to the boot loader? It lets root map more physical memory through /dev/mem.",
-        )?
-    } else {
-        yes || std::env::var_os("PKEXEC_UID").is_some()
-    };
+        )
+    })?;
     let fixed = admin::repair(
         &paths,
         user.as_deref().map_err(String::as_str),
@@ -438,10 +447,23 @@ mod tests {
     }
 
     #[test]
+    fn boot_fix_needs_yes_or_a_typed_y() {
+        let never = || -> anyhow::Result<bool> { panic!("must not ask") };
+        // Through pkexec (tdp-gui) without --yes: no terminal, no consent.
+        assert!(!boot_fix_consent(true, false, false, never).unwrap());
+        assert!(boot_fix_consent(true, true, false, never).unwrap());
+        assert!(boot_fix_consent(true, true, true, never).unwrap());
+        assert!(boot_fix_consent(true, false, true, || Ok(true)).unwrap());
+        assert!(!boot_fix_consent(true, false, true, || Ok(false)).unwrap());
+        assert!(!boot_fix_consent(false, true, true, never).unwrap());
+    }
+
+    #[test]
     fn pkexec_runs_only_admin_commands() {
         let uid = Some(std::ffi::OsStr::new("1000"));
         assert!(pkexec_allows(&Command::ApplyConfig, uid));
         assert!(pkexec_allows(&Command::Repair { yes: false }, uid));
+        assert!(pkexec_allows(&Command::Repair { yes: true }, uid));
         assert!(pkexec_allows(&Command::Restart, uid));
         assert!(pkexec_allows(&Command::Uninstall { yes: false }, uid));
         let read_any_file = Command::CheckConfig {
