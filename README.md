@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="crates/tdp-tray/assets/ryzen-power-manager.png" alt="ryzen-power-manager" width="96" />
+
 # ryzen-power-manager
 
 **Power, thermal and CPU tuning for AMD Ryzen mobile APUs on Linux.**
