@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-16
+
 ### Added
 
 - `tdp-gui`, a settings window: live temperature and power usage with
@@ -46,6 +48,14 @@ All notable changes to this project are documented here. The format follows
   again until the daemon's own apply succeeds. Their applies are deferred to
   the event loop and `--info` is skipped, so clients queued behind a hung call
   no longer time out.
+- `tdp-gui`: Settings tab keeps Repair and Uninstall accessible when the
+  config is broken and reloads after Repair; About splits graphics on `"with"`
+  CPUs; HX-class power graph axes scale cleanly; renamed pinned profiles stay
+  protected from deletion; tab switches clear stale notices.
+- `install.sh` checks `tdpctl check-config` before starting `tdpd` on
+  unsupported CPUs.
+- `tdpctl uninstall` runs subprocesses under `LC_ALL=C`; `tdpctl repair`
+  creates a missing config directory; `write_atomic` uses unique temp files.
 
 ## [0.1.4] - 2026-12-15
 
@@ -170,7 +180,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-tdp-manager/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v1.0.0
 [0.1.4]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.4
 [0.1.3]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.3
 [0.1.2]: https://github.com/isaiah76/ryzen-tdp-manager/releases/tag/v0.1.2
