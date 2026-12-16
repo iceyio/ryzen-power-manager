@@ -151,16 +151,42 @@ pub fn session_gids(proc_status: &str) -> Vec<u32> {
         })
 }
 
+/// The name of the user with `uid`, through NSS, so LDAP and systemd-homed
+/// users are found too.
+pub fn user_name(uid: u32) -> Option<String> {
+    // SAFETY: `pw` and `buf` outlive the call; `out` is null or points at `pw`.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut out = std::ptr::null_mut();
+    let rc =
+        unsafe { libc::getpwuid_r(uid, &raw mut pw, buf.as_mut_ptr(), buf.len(), &raw mut out) };
+    if rc != 0 || out.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_name` is a NUL-terminated string inside `buf`.
+    let name = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) };
+    name.to_str().ok().map(str::to_owned)
+}
+
+/// The user running this program.
+pub fn current_user() -> Option<String> {
+    // SAFETY: getuid cannot fail.
+    user_name(unsafe { libc::getuid() })
+}
+
+/// The session's groups decide first: they also cover membership granted
+/// outside `/etc/group` (LDAP) and an unset `$USER`.
 pub fn membership(etc_group: &str, user: &str, session: &[u32]) -> Membership {
-    if !group_members(etc_group, TDP_GROUP)
+    if group_gid(etc_group, TDP_GROUP).is_some_and(|gid| session.contains(&gid)) {
+        return Membership::Member;
+    }
+    if group_members(etc_group, TDP_GROUP)
         .iter()
         .any(|m| m == user)
     {
-        return Membership::NotMember;
-    }
-    match group_gid(etc_group, TDP_GROUP) {
-        Some(gid) if session.contains(&gid) => Membership::Member,
-        _ => Membership::NeedsRelogin,
+        Membership::NeedsRelogin
+    } else {
+        Membership::NotMember
     }
 }
 
@@ -260,11 +286,21 @@ mod tests {
     }
 
     #[test]
+    fn user_name_looks_up_uid() {
+        assert_eq!(user_name(0).as_deref(), Some("root"));
+        assert_eq!(user_name(u32::MAX - 1), None);
+    }
+
+    #[test]
     fn membership_rules() {
         let g = "wheel:x:998:isaiah\ntdp:x:964:isaiah,bob\n";
         assert_eq!(membership(g, "isaiah", &[998, 964]), Membership::Member);
         assert_eq!(membership(g, "isaiah", &[998]), Membership::NeedsRelogin);
-        assert_eq!(membership(g, "carol", &[964]), Membership::NotMember);
+        // In the group through the directory (LDAP) or with $USER unset: the
+        // session's groups are what count.
+        assert_eq!(membership(g, "carol", &[964]), Membership::Member);
+        assert_eq!(membership(g, "", &[964]), Membership::Member);
+        assert_eq!(membership(g, "carol", &[998]), Membership::NotMember);
         assert_eq!(group_members(g, "tdp"), ["isaiah", "bob"]);
         assert_eq!(group_gid(g, "tdp"), Some(964));
         assert_eq!(group_members("tdp:x:964:\n", "tdp"), Vec::<String>::new());

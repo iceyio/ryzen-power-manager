@@ -303,7 +303,7 @@ main() {
   case " $(id -nG "$USER") " in
   *" tdp "*) ;;
   *)
-    sudo usermod -aG tdp "$USER"
+    sudo gpasswd -a "$USER" tdp
     need_relogin=1
     ;;
   esac

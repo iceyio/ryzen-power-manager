@@ -288,8 +288,13 @@ fn repair() -> anyhow::Result<ExitCode> {
     }
     let paths = admin::Paths::system();
     let class = tdp_core::cpu::detect()?.class;
-    let user = admin::invoking_user(&paths);
-    let fixed = admin::repair(&paths, user.as_deref(), class, &mut admin::SystemRunner)?;
+    let user = admin::invoking_user();
+    let fixed = admin::repair(
+        &paths,
+        user.as_deref().map_err(String::as_str),
+        class,
+        &mut admin::SystemRunner,
+    )?;
     if fixed.is_empty() {
         println!("nothing to repair");
     }

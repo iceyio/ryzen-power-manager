@@ -29,12 +29,30 @@ impl Cmd {
     }
 }
 
+/// The outcome when `tdpctl` is gone, before asking for a password:
+/// pkexec would report a missing program as "not authorized". Uninstall
+/// removes tdpctl last, so its absence means a retried uninstall is done.
+pub fn precheck(cmd: Cmd, tdpctl: &Path) -> Option<SaveOutcome> {
+    if tdpctl.exists() {
+        return None;
+    }
+    Some(match cmd {
+        Cmd::Uninstall => SaveOutcome::Saved,
+        Cmd::Repair | Cmd::Restart => {
+            SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-tdp-manager.".into())
+        }
+    })
+}
+
 /// Blocking: waits for the password dialog. Call off the UI thread.
 pub fn run_admin(cmd: Cmd) -> SaveOutcome {
     let tdpctl = match std::env::current_exe() {
         Ok(exe) => save::tdpctl_path(&exe),
         Err(e) => return SaveOutcome::Failed(format!("cannot find tdpctl: {e}")),
     };
+    if let Some(o) = precheck(cmd, &tdpctl) {
+        return o;
+    }
     match save::run_pkexec_cmd(&tdpctl, cmd.arg(), &[]) {
         Ok((code, stderr)) => save::outcome(code, &stderr),
         Err(e) => SaveOutcome::Failed(format!("cannot start pkexec: {e}")),
@@ -102,7 +120,9 @@ pub fn read_logs() -> Option<String> {
 /// the daemon's reply to a status request with `info: true`.
 pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -> Facts {
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-    let user = std::env::var("USER").unwrap_or_default();
+    let user = health::current_user()
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
     let path = std::env::var("PATH").unwrap_or_default();
     let session = health::session_gids(&read("/proc/self/status"));
     Facts {
@@ -170,6 +190,17 @@ mod tests {
             action_message(&outcome(Some(1), "error: usermod failed")),
             "usermod failed"
         );
+    }
+
+    #[test]
+    fn missing_tdpctl_is_not_a_password_problem() {
+        let gone = Path::new("/nonexistent/tdpctl");
+        assert_eq!(precheck(Cmd::Uninstall, gone), Some(SaveOutcome::Saved));
+        let Some(SaveOutcome::Failed(msg)) = precheck(Cmd::Restart, gone) else {
+            panic!("expected a failure");
+        };
+        assert!(msg.contains("not installed"), "{msg}");
+        assert_eq!(precheck(Cmd::Repair, Path::new("/bin/sh")), None);
     }
 
     #[test]

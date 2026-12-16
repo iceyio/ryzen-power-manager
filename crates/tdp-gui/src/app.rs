@@ -20,6 +20,7 @@ use tdp_core::sensors::{self as monitor, History};
 use tdp_core::validate::validate_for_cpu;
 
 pub const PINNED_MESSAGE: &str = "Used as the profile in manual mode";
+pub const UNINSTALL_RUNNING: &str = "Wait for Uninstall to finish";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -773,6 +774,21 @@ impl App {
         Task::none()
     }
 
+    /// Closes at once unless there are unsaved edits or Uninstall is running.
+    fn close_requested(&mut self, id: window::Id) -> Task<Message> {
+        // Closing now would leave the password dialog and the tray behind.
+        if self.busy == Some(Action::Uninstall) {
+            self.notice = Some(UNINSTALL_RUNNING.into());
+            return Task::none();
+        }
+        if !self.is_dirty() {
+            return window::close(id);
+        }
+        self.close_id = Some(id);
+        self.confirm_close = true;
+        Task::none()
+    }
+
     pub fn update(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::StartRename(name) => {
@@ -841,13 +857,7 @@ impl App {
                 self.repin = None;
                 self.notice = None;
             }
-            Message::CloseRequested(id) => {
-                if !self.is_dirty() {
-                    return window::close(id);
-                }
-                self.close_id = Some(id);
-                self.confirm_close = true;
-            }
+            Message::CloseRequested(id) => return self.close_requested(id),
             Message::Escape if self.dialog.is_some() => {
                 return self.update_action(Message::CloseDialog);
             }
@@ -1165,6 +1175,15 @@ mod tests {
         a.busy = Some(Action::Restart);
         send(&mut a, Message::Action(Action::Repair));
         assert!(a.dialog.is_none());
+    }
+
+    #[test]
+    fn close_waits_for_uninstall() {
+        let mut a = app();
+        a.busy = Some(Action::Uninstall);
+        send(&mut a, Message::CloseRequested(window::Id::unique()));
+        assert_eq!(a.notice.as_deref(), Some(UNINSTALL_RUNNING));
+        assert!(!a.confirm_close);
     }
 
     #[test]

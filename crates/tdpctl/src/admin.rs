@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tdp_core::config::{Config, DEFAULT_CONFIG_TOML, render};
 use tdp_core::cpu::CpuClass;
-use tdp_core::health::{TDP_GROUP, config_ok, cpu_supported, group_members};
+use tdp_core::health::{TDP_GROUP, config_ok, cpu_supported, group_members, user_name};
+use tdp_core::validate::validate_for_cpu;
 
 pub const SERVICE: &str = "tdpd.service";
 
@@ -61,31 +62,49 @@ fn must(r: &mut dyn Runner, done: &[String], prog: &str, args: &[&str]) -> anyho
 }
 
 pub fn restart(r: &mut dyn Runner) -> anyhow::Result<()> {
-    must(r, &[], "systemctl", &["restart", SERVICE])
+    step(r, "systemctl", &["restart", SERVICE], &[])
 }
 
-/// Maps a uid to a user name using `/etc/passwd` text.
-fn caller_name(uid: &str, etc_passwd: &str) -> Option<String> {
-    etc_passwd.lines().find_map(|l| {
-        let mut f = l.split(':');
-        let name = f.next()?;
-        (f.nth(1)? == uid).then(|| name.to_owned())
-    })
+/// The name for the uid pkexec or sudo passed on, or why there is none.
+fn caller(uid: Option<&str>) -> Result<String, String> {
+    let uid = uid.ok_or("run through pkexec or sudo")?;
+    uid.parse()
+        .ok()
+        .and_then(user_name)
+        .ok_or_else(|| format!("no user has uid {uid}"))
 }
 
-/// The user that ran pkexec or sudo, if any.
-pub fn invoking_user(p: &Paths) -> Option<String> {
-    let uid = std::env::var("PKEXEC_UID")
-        .or_else(|_| std::env::var("SUDO_UID"))
-        .ok()?;
-    caller_name(&uid, &std::fs::read_to_string(p.at("/etc/passwd")).ok()?)
+/// The user that ran pkexec or sudo, or why it is unknown.
+pub fn invoking_user() -> Result<String, String> {
+    let uid = std::env::var("PKEXEC_UID").or_else(|_| std::env::var("SUDO_UID"));
+    caller(uid.ok().as_deref())
+}
+
+/// The default config, keeping `old`'s `force` and envelope overrides so
+/// tdpd still starts. Drops the overrides when they are what is broken.
+fn replacement(old: Option<Config>, class: CpuClass) -> String {
+    let Some(old) = old else {
+        return DEFAULT_CONFIG_TOML.to_owned();
+    };
+    let mut cfg = Config::builtin();
+    cfg.advanced = old.advanced;
+    cfg.envelope = old.envelope;
+    if validate_for_cpu(&cfg, class).is_err() {
+        cfg.envelope = Config::builtin().envelope;
+    }
+    if cfg == Config::builtin() {
+        DEFAULT_CONFIG_TOML.to_owned()
+    } else {
+        render(&cfg)
+    }
 }
 
 /// Fixes the config, the service and the group, in that order. Returns one
-/// line per fix. Stops at the first fix that fails.
+/// line per fix. Stops at the first fix that fails. `user` is who to add to
+/// the tdp group, or why that is skipped.
 pub fn repair(
     p: &Paths,
-    user: Option<&str>,
+    user: Result<&str, &str>,
     class: CpuClass,
     r: &mut dyn Runner,
 ) -> anyhow::Result<Vec<String>> {
@@ -97,38 +116,32 @@ pub fn repair(
     if cpu_supported(class, old.as_ref()) && !config_ok(&cfg_path, class) {
         let mut line = "wrote the default config".to_owned();
         if cfg_path.exists() {
+            // A copy, so a failed write below leaves the old file in place.
             let mut broken = cfg_path.as_os_str().to_owned();
             broken.push(".broken");
-            std::fs::rename(&cfg_path, &broken)
-                .with_context(|| format!("cannot move {}", cfg_path.display()))?;
-            line = "moved the broken config to config.toml.broken and wrote the defaults".into();
+            std::fs::copy(&cfg_path, &broken)
+                .with_context(|| format!("cannot copy {}", cfg_path.display()))?;
+            line = "saved the broken config as config.toml.broken and wrote the defaults".into();
         }
-        // Keep `force` and the envelope overrides, or tdpd would refuse to start.
-        let text = old.map_or_else(
-            || DEFAULT_CONFIG_TOML.to_owned(),
-            |old| {
-                let mut cfg = Config::builtin();
-                cfg.advanced = old.advanced;
-                cfg.envelope = old.envelope;
-                if cfg == Config::builtin() {
-                    DEFAULT_CONFIG_TOML.to_owned()
-                } else {
-                    render(&cfg)
-                }
-            },
-        );
+        let text = replacement(old, class);
         write_atomic(&cfg_path, &text)
             .with_context(|| format!("cannot write {}", cfg_path.display()))?;
         done.push(line);
         config_fixed = true;
     }
 
-    let enabled = r.run("systemctl", &["is-enabled", "--quiet", SERVICE])?.0;
+    let enabled = r
+        .run("systemctl", &["is-enabled", "--quiet", SERVICE])
+        .context("cannot run systemctl is-enabled")?
+        .0;
     if !enabled {
         must(r, &done, "systemctl", &["enable", SERVICE])?;
         done.push(format!("enabled {SERVICE}"));
     }
-    let active = r.run("systemctl", &["is-active", "--quiet", SERVICE])?.0;
+    let active = r
+        .run("systemctl", &["is-active", "--quiet", SERVICE])
+        .context("cannot run systemctl is-active")?
+        .0;
     // A fixed config only takes effect after the daemon restarts.
     if !active || config_fixed {
         must(r, &done, "systemctl", &["restart", SERVICE])?;
@@ -136,11 +149,12 @@ pub fn repair(
     }
 
     match user {
-        None => done.push("skipped the tdp group: run through pkexec or sudo".into()),
-        Some(u) => {
+        Err(why) => done.push(format!("skipped the tdp group: {why}")),
+        Ok(u) => {
             let etc_group = std::fs::read_to_string(p.at("/etc/group")).unwrap_or_default();
             if !group_members(&etc_group, TDP_GROUP).iter().any(|m| m == u) {
-                must(r, &done, "usermod", &["-aG", TDP_GROUP, u])?;
+                // gpasswd finds the user through NSS; usermod needs them in /etc/passwd.
+                must(r, &done, "gpasswd", &["-a", u, TDP_GROUP])?;
                 done.push(format!("added {u} to the {TDP_GROUP} group"));
             }
         }
@@ -148,10 +162,10 @@ pub fn repair(
     Ok(done)
 }
 
-/// Every file `install.sh` puts down for a tarball install.
+/// Every file `install.sh` puts down for a tarball install. tdpctl and the
+/// polkit policy come last, so a failed uninstall can run again.
 pub const TARBALL_FILES: &[&str] = &[
     "/usr/local/bin/tdpd",
-    "/usr/local/bin/tdpctl",
     "/usr/local/bin/tdp-tray",
     "/usr/local/bin/tdp-gui",
     "/etc/systemd/system/tdpd.service",
@@ -159,8 +173,12 @@ pub const TARBALL_FILES: &[&str] = &[
     "/etc/xdg/autostart/tdp-tray.desktop",
     "/usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png",
     "/usr/local/share/applications/tdp-gui.desktop",
+    "/usr/local/bin/tdpctl",
     "/usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy",
 ];
+
+/// How many of `TARBALL_FILES`, at the end, are removed after daemon-reload.
+const KEPT_TO_LAST: usize = 2;
 
 /// Config and state directories, removed on any install type.
 pub const REMOVED_DIRS: &[&str] = &["/etc/ryzen-tdp-manager", "/var/lib/ryzen-tdp-manager"];
@@ -187,9 +205,24 @@ fn missing_ok(res: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
     .with_context(|| format!("cannot remove {}", path.display()))
 }
 
-/// Removes the service, the files, the config and state, and the tdp group.
-/// `exe` is this program, used to ask pacman whether a package owns it.
-/// Stops at the first step that fails.
+/// The package that owns `exe`, from `pacman -Qqo` output: its first line,
+/// which is stdout (stderr follows it).
+fn owner_name(out: &str) -> anyhow::Result<String> {
+    let name = out.lines().next().unwrap_or("").trim();
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c));
+    if !valid {
+        bail!("cannot tell which package owns tdpctl: {out}");
+    }
+    Ok(name.to_owned())
+}
+
+/// Removes the service, the config and state, the tdp group, then the
+/// files. `exe` is this program, used to ask pacman whether a package owns
+/// it. Stops at the first step that fails; tdpctl goes last, so running it
+/// again finishes the job.
 pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()> {
     step(
         r,
@@ -197,28 +230,29 @@ pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()
         &["disable", "--now", SERVICE],
         &["not loaded", "does not exist"],
     )?;
-
-    // Without pacman, or when no package owns tdpctl, it was a tarball install.
-    let exe = exe.to_string_lossy();
-    let owner = match r.run("pacman", &["-Qqo", &exe]) {
-        Ok((true, out)) if !out.trim().is_empty() => Some(out.trim().to_owned()),
-        _ => None,
-    };
-    if let Some(name) = owner {
-        step(r, "pacman", &["-Rn", "--noconfirm", &name], &[])?;
-    } else {
-        for f in TARBALL_FILES {
-            let path = p.at(f);
-            missing_ok(std::fs::remove_file(&path), &path)?;
-        }
-        step(r, "systemctl", &["daemon-reload"], &[])?;
-    }
-
     for d in REMOVED_DIRS {
         let path = p.at(d);
         missing_ok(std::fs::remove_dir_all(&path), &path)?;
     }
-    step(r, "groupdel", &[TDP_GROUP], &["does not exist"])
+    step(r, "groupdel", &[TDP_GROUP], &["does not exist"])?;
+
+    // Without pacman, or when no package owns tdpctl, it was a tarball install.
+    let exe = exe.to_string_lossy();
+    if let Ok((true, out)) = r.run("pacman", &["-Qqo", &exe]) {
+        let name = owner_name(&out)?;
+        return step(r, "pacman", &["-Rn", "--noconfirm", &name], &[]);
+    }
+    let remove = |files: &[&str]| -> anyhow::Result<()> {
+        for f in files {
+            let path = p.at(f);
+            missing_ok(std::fs::remove_file(&path), &path)?;
+        }
+        Ok(())
+    };
+    let (first, last) = TARBALL_FILES.split_at(TARBALL_FILES.len() - KEPT_TO_LAST);
+    remove(first)?;
+    step(r, "systemctl", &["daemon-reload"], &[])?;
+    remove(last)
 }
 
 #[cfg(test)]
@@ -287,9 +321,9 @@ mod tests {
             inactive: true,
             ..Default::default()
         };
-        let lines = repair(&p, Some("isaiah"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
         assert!(r.calls.contains(&"systemctl restart tdpd.service".into()));
-        assert!(r.calls.contains(&"usermod -aG tdp isaiah".into()));
+        assert!(r.calls.contains(&"gpasswd -a isaiah tdp".into()));
         assert!(!r.calls.iter().any(|c| c.contains("enable tdpd")));
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), DEFAULT_CONFIG_TOML);
@@ -303,7 +337,7 @@ mod tests {
             disabled: true,
             ..Default::default()
         };
-        let lines = repair(&p, Some("isaiah"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
         assert_eq!(lines, ["enabled tdpd.service"]);
         assert!(r.calls.contains(&"systemctl enable tdpd.service".into()));
         std::fs::remove_dir_all(&p.root).unwrap();
@@ -317,7 +351,7 @@ mod tests {
             watch: Some((p.at(cfg), String::new())),
             ..Default::default()
         };
-        repair(&p, Some("isaiah"), CpuClass::U, &mut r).unwrap();
+        repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
         assert_eq!(read(&p, &format!("{cfg}.broken")), "not toml");
         assert_eq!(read(&p, cfg), DEFAULT_CONFIG_TOML);
         // The restart ran after the write, so it saw the new config.
@@ -335,7 +369,7 @@ mod tests {
         assert!(Config::parse(&old).is_ok());
         assert!(!config_ok(&p.at(cfg), CpuClass::Unknown));
         let mut r = FakeRunner::default();
-        repair(&p, Some("isaiah"), CpuClass::Unknown, &mut r).unwrap();
+        repair(&p, Ok("isaiah"), CpuClass::Unknown, &mut r).unwrap();
         assert_eq!(read(&p, &format!("{cfg}.broken")), old);
         let new = Config::load(&p.at(cfg)).unwrap();
         assert!(new.advanced.force);
@@ -347,7 +381,7 @@ mod tests {
     fn repair_leaves_config_on_unsupported_cpu() {
         let p = root("unsupported", Some("not toml"), "tdp:x:964:isaiah\n");
         let mut r = FakeRunner::default();
-        let lines = repair(&p, Some("isaiah"), CpuClass::Desktop, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::Desktop, &mut r).unwrap();
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), "not toml");
         assert!(!p.at("/etc/ryzen-tdp-manager/config.toml.broken").exists());
@@ -359,31 +393,88 @@ mod tests {
         let p = root("failed", Some(DEFAULT_CONFIG_TOML), "tdp:x:964:\n");
         let mut r = FakeRunner {
             inactive: true,
-            fail: vec!["usermod"],
+            fail: vec!["gpasswd"],
             ..Default::default()
         };
-        let err = repair(&p, Some("isaiah"), CpuClass::U, &mut r).unwrap_err();
+        let err = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap_err();
         let text = err.to_string();
-        assert!(text.contains("usermod"), "{text}");
+        assert!(text.contains("gpasswd"), "{text}");
         assert!(text.contains("restarted tdpd.service"), "{text}");
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 
     #[test]
-    fn caller_name_from_passwd() {
-        let passwd = "root:x:0:0::/root:/bin/bash\nisaiah:x:1000:1000::/home/isaiah:/bin/zsh\n";
-        assert_eq!(caller_name("1000", passwd).as_deref(), Some("isaiah"));
-        assert_eq!(caller_name("1001", passwd), None);
+    fn caller_from_uid() {
+        assert_eq!(caller(None), Err("run through pkexec or sudo".into()));
+        assert_eq!(caller(Some("0")), Ok("root".into()));
+        assert_eq!(
+            caller(Some("4294967294")),
+            Err("no user has uid 4294967294".into())
+        );
+        assert_eq!(caller(Some("x")), Err("no user has uid x".into()));
     }
 
     #[test]
-    fn caller_name_none_skips_group() {
+    fn unknown_caller_skips_group_with_reason() {
         let p = root("no-user", Some(DEFAULT_CONFIG_TOML), "tdp:x:964:\n");
         let mut r = FakeRunner::default();
-        let lines = repair(&p, None, CpuClass::U, &mut r).unwrap();
-        assert!(!r.calls.iter().any(|c| c.starts_with("usermod")));
-        assert!(lines.iter().any(|l| l.contains("skipped the tdp group")));
+        let lines = repair(&p, Err("no user has uid 1234"), CpuClass::U, &mut r).unwrap();
+        assert!(!r.calls.iter().any(|c| c.starts_with("gpasswd")));
+        assert_eq!(lines, ["skipped the tdp group: no user has uid 1234"]);
         std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn repair_drops_a_broken_envelope_but_keeps_force() {
+        let mut cfg = Config::builtin();
+        cfg.advanced.force = true;
+        cfg.envelope.stapm_min_w = Some(50);
+        cfg.envelope.stapm_max_w = Some(10);
+        cfg.profiles.values_mut().next().unwrap().temp_c = 99;
+        let p = root("bad-envelope", Some(&render(&cfg)), "tdp:x:964:isaiah\n");
+        let path = p.at(tdp_core::DEFAULT_CONFIG_PATH);
+        assert!(!config_ok(&path, CpuClass::Unknown));
+        repair(
+            &p,
+            Ok("isaiah"),
+            CpuClass::Unknown,
+            &mut FakeRunner::default(),
+        )
+        .unwrap();
+        let new = Config::load(&path).unwrap();
+        assert!(new.advanced.force);
+        assert_eq!(new.envelope, Config::builtin().envelope);
+        assert!(config_ok(&path, CpuClass::Unknown));
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn repair_keeps_the_config_when_the_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root ignores directory permissions, so this can't fail there.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let p = root("write-fails", Some("not toml"), "tdp:x:964:isaiah\n");
+        let cfg = p.at(tdp_core::DEFAULT_CONFIG_PATH);
+        let dir = cfg.parent().unwrap().to_owned();
+        std::fs::write(dir.join("config.toml.broken"), "").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let res = repair(&p, Ok("isaiah"), CpuClass::U, &mut FakeRunner::default());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "not toml");
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn restart_error_names_the_command_only() {
+        let mut r = FakeRunner {
+            replies: vec![("systemctl restart", false, "Job failed")],
+            ..Default::default()
+        };
+        let text = restart(&mut r).unwrap_err().to_string();
+        assert_eq!(text, "`systemctl restart tdpd.service` failed: Job failed");
     }
 
     /// A root with every file and directory the uninstaller removes.
@@ -417,9 +508,9 @@ mod tests {
             r.calls,
             [
                 "systemctl disable --now tdpd.service",
+                "groupdel tdp",
                 "pacman -Qqo /usr/local/bin/tdpctl",
                 "systemctl daemon-reload",
-                "groupdel tdp",
             ]
         );
         std::fs::remove_dir_all(&p.root).unwrap();
@@ -447,16 +538,70 @@ mod tests {
     fn uninstall_stops_at_first_failed_step() {
         let p = installed("un-stops");
         let mut r = FakeRunner {
-            replies: vec![
-                ("pacman -Qqo", true, "ryzen-tdp-manager"),
-                ("pacman -Rn", false, "boom"),
-            ],
+            replies: vec![("groupdel", false, "cannot remove the primary group")],
             ..Default::default()
         };
         let err = uninstall(&p, Path::new(EXE), &mut r).unwrap_err();
-        assert!(err.to_string().contains("pacman"), "{err}");
-        assert!(!r.calls.iter().any(|c| c.starts_with("groupdel")));
-        assert!(REMOVED_DIRS.iter().all(|d| p.at(d).exists()));
+        assert!(err.to_string().contains("groupdel"), "{err}");
+        assert!(!r.calls.iter().any(|c| c.starts_with("pacman")));
+        assert!(TARBALL_FILES.iter().all(|f| p.at(f).exists()));
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_removes_tdpctl_last_so_it_can_be_retried() {
+        let p = installed("un-retry");
+        let mut r = FakeRunner {
+            replies: vec![
+                ("pacman", false, "error: No package owns it"),
+                ("systemctl daemon-reload", false, "boom"),
+            ],
+            ..Default::default()
+        };
+        assert!(uninstall(&p, Path::new(EXE), &mut r).is_err());
+        assert!(REMOVED_DIRS.iter().all(|d| !p.at(d).exists()));
+        assert!(r.calls.iter().any(|c| c.starts_with("groupdel")));
+        assert!(!p.at("/usr/local/bin/tdpd").exists());
+        assert!(p.at("/usr/local/bin/tdpctl").exists());
+        assert!(p.at(TARBALL_FILES[TARBALL_FILES.len() - 1]).exists());
+        // A retry finishes the job.
+        let mut r = FakeRunner {
+            replies: vec![("pacman", false, "error: No package owns it")],
+            ..Default::default()
+        };
+        uninstall(&p, Path::new(EXE), &mut r).unwrap();
+        assert!(TARBALL_FILES.iter().all(|f| !p.at(f).exists()));
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_reads_only_the_owner_line() {
+        let p = installed("un-owner-line");
+        let mut r = FakeRunner {
+            replies: vec![(
+                "pacman -Qqo",
+                true,
+                "ryzen-tdp-manager\nwarning: database is old",
+            )],
+            ..Default::default()
+        };
+        uninstall(&p, Path::new(EXE), &mut r).unwrap();
+        assert!(
+            r.calls
+                .contains(&"pacman -Rn --noconfirm ryzen-tdp-manager".into())
+        );
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_refuses_an_odd_owner_name() {
+        let p = installed("un-owner-odd");
+        let mut r = FakeRunner {
+            replies: vec![("pacman -Qqo", true, "warning: odd output here")],
+            ..Default::default()
+        };
+        assert!(uninstall(&p, Path::new(EXE), &mut r).is_err());
+        assert!(!r.calls.iter().any(|c| c.starts_with("pacman -Rn")));
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 
