@@ -55,8 +55,9 @@ pub enum Response {
     Error {
         message: String,
     },
-    /// `(seconds ago, value)` pairs, oldest first: °C, watts, GHz and
-    /// percent. Older daemons send no clock or usage.
+    /// `(seconds ago, value)` pairs, oldest first: °C, watts, GHz,
+    /// percent, iGPU percent, optional current iGPU clock in GHz, and
+    /// discharging battery draw in watts. Older daemons omit newer fields.
     History {
         temp: Vec<(f32, f32)>,
         power: Vec<(f32, f32)>,
@@ -64,6 +65,12 @@ pub enum Response {
         clock: Vec<(f32, f32)>,
         #[serde(default)]
         usage: Vec<(f32, f32)>,
+        #[serde(default)]
+        gpu_usage: Vec<(f32, f32)>,
+        #[serde(default)]
+        gpu_clock_ghz: Option<f32>,
+        #[serde(default)]
+        battery_w: Vec<(f32, f32)>,
     },
 }
 
@@ -236,13 +243,27 @@ mod tests {
 
     #[test]
     fn history_reply_without_clock_parses() {
-        // An older tdpd sends no clock or usage.
+        // An older tdpd sends no clock, usage, gpu or battery fields.
         let r: Response =
             serde_json::from_str(r#"{"type":"history","temp":[],"power":[]}"#).unwrap();
-        let Response::History { clock, usage, .. } = r else {
+        let Response::History {
+            clock,
+            usage,
+            gpu_usage,
+            gpu_clock_ghz,
+            battery_w,
+            ..
+        } = r
+        else {
             panic!("expected history");
         };
-        assert!(clock.is_empty() && usage.is_empty());
+        assert!(
+            clock.is_empty()
+                && usage.is_empty()
+                && gpu_usage.is_empty()
+                && gpu_clock_ghz.is_none()
+                && battery_w.is_empty()
+        );
     }
 
     #[test]
@@ -252,6 +273,9 @@ mod tests {
             power: vec![(5.0, 4.5)],
             clock: vec![(2.0, 2.1)],
             usage: vec![(2.0, 34.0)],
+            gpu_usage: vec![(2.0, 74.0)],
+            gpu_clock_ghz: Some(1.5),
+            battery_w: vec![(2.0, 18.4)],
         };
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains(r#""type":"history""#), "{json}");

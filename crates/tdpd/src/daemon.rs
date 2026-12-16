@@ -48,6 +48,19 @@ const POWER_HISTORY: usize = 60;
 /// Five minutes of CPU clock and usage at one sample per 2 s tick.
 const CLOCK_HISTORY: usize = 150;
 const USAGE_HISTORY: usize = 150;
+const GPU_HISTORY: usize = 150;
+const BATTERY_HISTORY: usize = 150;
+
+/// Live sensor readings sampled on one daemon tick.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Sample {
+    pub temp_c: Option<f32>,
+    pub clock_ghz: Option<f32>,
+    pub usage_pct: Option<f32>,
+    pub gpu_usage_pct: Option<f32>,
+    pub gpu_clock_ghz: Option<f32>,
+    pub battery_w: Option<f32>,
+}
 
 /// What tdpd needs from the machine besides ryzenadj, so tests can fake it.
 pub trait Host: Send {
@@ -103,6 +116,9 @@ pub struct Daemon {
     power_history: History,
     clock_history: History,
     usage_history: History,
+    gpu_usage_history: History,
+    gpu_clock: Option<(Instant, f32)>,
+    battery_w_history: History,
     last_power_sample: Option<Instant>,
 }
 
@@ -162,6 +178,9 @@ impl Daemon {
             power_history: History::new(POWER_HISTORY),
             clock_history: History::new(CLOCK_HISTORY),
             usage_history: History::new(USAGE_HISTORY),
+            gpu_usage_history: History::new(GPU_HISTORY),
+            gpu_clock: None,
+            battery_w_history: History::new(BATTERY_HISTORY),
             last_power_sample: None,
         })
     }
@@ -263,21 +282,24 @@ impl Daemon {
     /// Records readings for the GUI's graphs, so they survive closing the
     /// window. `temp_c` comes from k10temp; without it the temperature is
     /// taken from ryzenadj's info table along with power usage.
-    pub fn sample(
-        &mut self,
-        now: Instant,
-        temp_c: Option<f32>,
-        clock_ghz: Option<f32>,
-        usage_pct: Option<f32>,
-    ) {
-        if let Some(t) = temp_c {
+    pub fn sample(&mut self, now: Instant, s: Sample) {
+        if let Some(t) = s.temp_c {
             self.temp_history.push(now, t);
         }
-        if let Some(c) = clock_ghz {
+        if let Some(c) = s.clock_ghz {
             self.clock_history.push(now, c);
         }
-        if let Some(u) = usage_pct {
+        if let Some(u) = s.usage_pct {
             self.usage_history.push(now, u);
+        }
+        if let Some(g) = s.gpu_usage_pct {
+            self.gpu_usage_history.push(now, g);
+        }
+        if let Some(gc) = s.gpu_clock_ghz {
+            self.gpu_clock = Some((now, gc));
+        }
+        if let Some(bw) = s.battery_w {
+            self.battery_w_history.push(now, bw);
         }
         let due = self
             .last_power_sample
@@ -291,7 +313,7 @@ impl Daemon {
             self.power_history.push(now, p);
         }
         // No let-chains here: tdpd builds on Rust 1.85.
-        if temp_c.is_none() {
+        if s.temp_c.is_none() {
             if let Some(t) = sensors::temp_from_info(&info) {
                 self.temp_history.push(now, t);
             }
@@ -325,12 +347,21 @@ impl Daemon {
                 self.request_apply("requested", now);
                 Response::Status(self.status(false, now))
             }
-            Request::History => Response::History {
-                temp: self.temp_history.points(now),
-                power: self.power_history.points(now),
-                clock: self.clock_history.points(now),
-                usage: self.usage_history.points(now),
-            },
+            Request::History => {
+                let gpu_clock_ghz = self
+                    .gpu_clock
+                    .filter(|(at, _)| now.saturating_duration_since(*at) <= sensors::MAX_AGE)
+                    .map(|(_, c)| c);
+                Response::History {
+                    temp: self.temp_history.points(now),
+                    power: self.power_history.points(now),
+                    clock: self.clock_history.points(now),
+                    usage: self.usage_history.points(now),
+                    gpu_usage: self.gpu_usage_history.points(now),
+                    gpu_clock_ghz,
+                    battery_w: self.battery_w_history.points(now),
+                }
+            }
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
                 Ok(cfg) => {
                     self.cfg = cfg;
@@ -1048,12 +1079,37 @@ mod tests {
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
         let at = |secs| t0 + Duration::from_secs(secs);
 
-        d.sample(t0, Some(50.0), Some(2.1), Some(34.0));
+        d.sample(
+            t0,
+            Sample {
+                temp_c: Some(50.0),
+                clock_ghz: Some(2.1),
+                usage_pct: Some(34.0),
+                gpu_usage_pct: Some(74.0),
+                gpu_clock_ghz: Some(1.5),
+                battery_w: Some(18.4),
+            },
+        );
         assert_eq!(calls(), 1, "first sample reads power");
-        d.sample(at(2), Some(51.0), None, None);
+        d.sample(
+            at(2),
+            Sample {
+                temp_c: Some(51.0),
+                ..Sample::default()
+            },
+        );
         assert_eq!(calls(), 1, "power is read every 5 s");
         // Without k10temp the temperature comes from the info table.
-        d.sample(at(6), None, Some(3.0), Some(80.0));
+        d.sample(
+            at(6),
+            Sample {
+                clock_ghz: Some(3.0),
+                usage_pct: Some(80.0),
+                gpu_usage_pct: Some(50.0),
+                battery_w: Some(21.0),
+                ..Sample::default()
+            },
+        );
         assert_eq!(calls(), 2);
 
         let Response::History {
@@ -1061,6 +1117,9 @@ mod tests {
             power,
             clock,
             usage,
+            gpu_usage,
+            gpu_clock_ghz,
+            battery_w,
         } = d.handle(Request::History, at(6))
         else {
             panic!("expected history");
@@ -1070,10 +1129,18 @@ mod tests {
         assert_eq!(values(&power), [4.5, 4.5]);
         assert_eq!(values(&clock), [2.1, 3.0], "missing readings push nothing");
         assert_eq!(values(&usage), [34.0, 80.0]);
+        assert_eq!(values(&gpu_usage), [74.0, 50.0]);
+        assert_eq!(gpu_clock_ghz, Some(1.5));
+        assert_eq!(values(&battery_w), [18.4, 21.0]);
         assert!(
             (temp[0].0 - 6.0).abs() < 0.01,
             "ages are relative to the request"
         );
+
+        let Response::History { gpu_clock_ghz, .. } = d.handle(Request::History, at(20)) else {
+            panic!("expected history");
+        };
+        assert_eq!(gpu_clock_ghz, None, "stale GPU clock is omitted");
     }
 
     #[test]
@@ -1476,7 +1543,7 @@ mod tests {
         d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
         let t0 = Instant::now();
         d.start(t0, Some(true), None, S0);
-        d.sample(t0 + Duration::from_secs(6), None, None, None);
+        d.sample(t0 + Duration::from_secs(6), Sample::default());
         assert_eq!(env.mock.take_all().len(), 0);
         assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
         let s = status(d.handle(Request::Status { info: true }, t0 + Duration::from_secs(6)));

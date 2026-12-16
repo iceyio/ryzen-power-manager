@@ -54,10 +54,126 @@ pub fn temp_from_info(info: &Info) -> Option<f32> {
 
 pub const CPU_ROOT: &str = "/sys/devices/system/cpu";
 pub const PROC_STAT: &str = "/proc/stat";
+pub const DRM_ROOT: &str = "/sys/class/drm";
 /// 5 minutes of CPU clock at one sample a second (the GUI's own history).
 pub const CLOCK_SAMPLES: usize = 300;
 /// 5 minutes of CPU usage at one sample a second (the GUI's own history).
 pub const USAGE_SAMPLES: usize = 300;
+/// 5 minutes of GPU usage at one sample a second (the GUI's own history).
+pub const GPU_SAMPLES: usize = 300;
+/// 5 minutes of battery draw at one sample a second (the GUI's own history).
+pub const BATTERY_SAMPLES: usize = 300;
+
+/// Returns the `device` directory of the primary AMD GPU under `drm_root`
+/// (`card<N>` with `vendor == "0x1002"` and `gpu_busy_percent`), preferring
+/// `boot_vga == "1"` and then the lowest card number.
+pub fn find_amd_gpu(drm_root: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<(bool, u32, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(drm_root).ok()?.flatten() {
+        let name = entry.file_name();
+        let n = name.to_string_lossy();
+        let Some(num_str) = n.strip_prefix("card") else {
+            continue;
+        };
+        if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(card_num) = num_str.parse::<u32>() else {
+            continue;
+        };
+        let device = entry.path().join("device");
+        let vendor = std::fs::read_to_string(device.join("vendor")).ok();
+        if vendor.as_deref().map(str::trim) != Some("0x1002") {
+            continue;
+        }
+        if !device.join("gpu_busy_percent").exists() {
+            continue;
+        }
+        let not_boot = std::fs::read_to_string(device.join("boot_vga"))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            != Some("1");
+        candidates.push((not_boot, card_num, device));
+    }
+    candidates.sort_by_key(|(not_boot, num, _)| (*not_boot, *num));
+    candidates.into_iter().next().map(|(_, _, dev)| dev)
+}
+
+/// AMD GPU busy percentage (0–100) from `device/gpu_busy_percent`.
+pub fn read_gpu_usage(device: &Path) -> Option<f32> {
+    let pct: u32 = std::fs::read_to_string(device.join("gpu_busy_percent"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    #[expect(clippy::cast_precision_loss, reason = "percentages are 0..=100")]
+    Some(pct.min(100) as f32)
+}
+
+/// AMD GPU shader clock in GHz from `hwmon/hwmon*/freq1_input` (preferring
+/// `freq1_label == "sclk"`) or falling back to the active `*` line in
+/// `pp_dpm_sclk`.
+pub fn read_gpu_clock_ghz(device: &Path) -> Option<f32> {
+    if let Some(ghz) = read_gpu_clock_hwmon(&device.join("hwmon")) {
+        return Some(ghz);
+    }
+    read_gpu_clock_dpm(&device.join("pp_dpm_sclk"))
+}
+
+fn read_gpu_clock_hwmon(hwmon_dir: &Path) -> Option<f32> {
+    let mut fallback: Option<u64> = None;
+    let mut sclk_hz: Option<u64> = None;
+    for entry in std::fs::read_dir(hwmon_dir).ok()?.flatten() {
+        let dir = entry.path();
+        let Ok(raw) = std::fs::read_to_string(dir.join("freq1_input")) else {
+            continue;
+        };
+        let Ok(hz) = raw.trim().parse::<u64>() else {
+            continue;
+        };
+        let is_sclk = std::fs::read_to_string(dir.join("freq1_label"))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            == Some("sclk");
+        if is_sclk {
+            sclk_hz = Some(hz);
+            break;
+        }
+        if fallback.is_none() {
+            fallback = Some(hz);
+        }
+    }
+    let hz = sclk_hz.or(fallback)?;
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "GPU clocks in Hz fit comfortably in f64 and GHz fits in f32"
+    )]
+    Some((hz as f64 / 1_000_000_000.0) as f32)
+}
+
+fn read_gpu_clock_dpm(path: &Path) -> Option<f32> {
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.ends_with('*') {
+            continue;
+        }
+        for tok in trimmed.split_whitespace() {
+            let lower = tok.to_ascii_lowercase();
+            if let Some(num) = lower.strip_suffix("mhz") {
+                if let Ok(mhz) = num.parse::<f32>() {
+                    if mhz.is_finite() {
+                        return Some(mhz / 1000.0);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
 /// GHz values of `cpuN/cpufreq/<file>` (kHz) for every CPU under `cpu_root`.
 fn cpufreq_ghz(cpu_root: &Path, file: &str) -> Vec<f32> {
@@ -381,5 +497,66 @@ mod tests {
             vec![(2.0, 2.0), (1.0, 3.0), (0.0, 4.0)]
         );
         assert_eq!(h.points(t0 + Duration::from_secs(400)), vec![]);
+    }
+
+    fn drm_root(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("tdp-core-drm-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for (f, v) in files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, v).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn finds_boot_amd_gpu_and_skips_non_amd() {
+        let root = drm_root(
+            "select",
+            &[
+                ("card0/device/vendor", "0x8086\n"),
+                ("card0/device/gpu_busy_percent", "10\n"),
+                ("card1/device/vendor", "0x1002\n"),
+                ("card1/device/gpu_busy_percent", "50\n"),
+                ("card1/device/boot_vga", "0\n"),
+                ("card2/device/vendor", "0x1002\n"),
+                ("card2/device/gpu_busy_percent", "20\n"),
+                ("card2/device/boot_vga", "1\n"),
+                ("card2-eDP-1/device/vendor", "0x1002\n"),
+                ("renderD128/device/vendor", "0x1002\n"),
+            ],
+        );
+        let dev = find_amd_gpu(&root).unwrap();
+        assert_eq!(dev, root.join("card2/device"));
+        assert_eq!(read_gpu_usage(&dev), Some(20.0));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gpu_clock_prefers_hwmon_sclk_and_falls_back_to_pp_dpm_sclk() {
+        let root = drm_root(
+            "clock",
+            &[
+                ("card1/device/vendor", "0x1002\n"),
+                ("card1/device/gpu_busy_percent", "105\n"),
+                ("card1/device/hwmon/hwmon3/freq1_input", "400000000\n"),
+                ("card1/device/hwmon/hwmon3/freq1_label", "mclk\n"),
+                ("card1/device/hwmon/hwmon4/freq1_input", "1500000000\n"),
+                ("card1/device/hwmon/hwmon4/freq1_label", "sclk\n"),
+                (
+                    "card1/device/pp_dpm_sclk",
+                    "0: 200Mhz\n1: 700Mhz *\n2: 1200Mhz\n",
+                ),
+            ],
+        );
+        let dev = root.join("card1/device");
+        assert_eq!(read_gpu_usage(&dev), Some(100.0));
+        assert!((read_gpu_clock_ghz(&dev).unwrap() - 1.5).abs() < 1e-4);
+
+        fs::remove_dir_all(dev.join("hwmon")).unwrap();
+        assert!((read_gpu_clock_ghz(&dev).unwrap() - 0.7).abs() < 1e-4);
+        fs::remove_dir_all(root).unwrap();
     }
 }

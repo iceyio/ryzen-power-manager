@@ -4,9 +4,11 @@ use crate::about;
 use crate::actions::{check_label, state_label};
 use crate::app::{Action, App, Dialog, Loaded, Log, Message, Section, Tab, ValueEdit, ValueKey};
 use crate::edit::{self, Field, Opt as Choice};
-use crate::prefs::ThemePref;
+use crate::prefs::{self, ThemePref};
 use crate::widgets::{
-    Gauge, Graph, Icon, icon, icon_colored, icon_muted, power_axis_scale, secondary_text, surfaces,
+    Chart, Gauge, HalfArc, Icon, LimitLine, SegmentedBar, Series, SeriesAxis, SeriesColor,
+    SeriesKind, icon, icon_colored, icon_muted, power_axis_scale, secondary_accent, secondary_text,
+    surfaces,
 };
 use iced::widget::{
     Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, progress_bar,
@@ -32,8 +34,7 @@ const BOLD: Font = Font {
 
 /// Below these widths the side-by-side layouts stack.
 const STATUS_NARROW: f32 = 720.0;
-/// Below this the four gauges wrap into a 2×2 grid.
-const STATUS_GAUGES_NARROW: f32 = 760.0;
+const BENTO_BOTTOM_HEIGHT: f32 = 356.0;
 const PROFILES_NARROW: f32 = 640.0;
 const SETTINGS_NARROW: f32 = 520.0;
 
@@ -173,17 +174,15 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a
     })
 }
 
-/// Side by side, or stacked when `narrow`.
-fn pair<'a>(
-    a: Element<'a, Message>,
-    b: Element<'a, Message>,
-    narrow: bool,
-) -> Element<'a, Message> {
-    if narrow {
-        column![a, b].spacing(12).into()
-    } else {
-        row![a, b].spacing(12).into()
-    }
+/// Embedded vertical scrollbar with spacing so it takes layout space instead
+/// of floating over content.
+fn scroll<'a>(content: impl Into<Element<'a, Message>>) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content).direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(8)
+            .scroller_width(8)
+            .spacing(8),
+    ))
 }
 
 fn title(label: &str) -> text::Text<'_> {
@@ -256,7 +255,7 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
         Dialog::Logs(log) => {
             let body = match log {
                 Log::Loading => text("Loading…").style(muted).into(),
-                Log::Text(t) => scrollable(text(t.as_str()).font(Font::MONOSPACE).size(12))
+                Log::Text(t) => scroll(text(t.as_str()).font(Font::MONOSPACE).size(12))
                     .height(300)
                     .width(Length::Fill)
                     .into(),
@@ -456,7 +455,7 @@ fn status(app: &App) -> Element<'_, Message> {
         }
         col = col.push(mode_row(app));
         col = col.push(readings(app, size.width));
-        scrollable(col).into()
+        scroll(col).into()
     })
     .into()
 }
@@ -493,139 +492,423 @@ fn mode_row(app: &App) -> Element<'_, Message> {
 
 fn readings(app: &App, width: f32) -> Element<'_, Message> {
     let now = Instant::now();
-    let gauges = if width < STATUS_GAUGES_NARROW {
-        grid(status_gauges(app, now), false)
-    } else {
-        Row::with_children(status_gauges(app, now))
-            .spacing(12)
-            .into()
-    };
-    column![gauges, grid(status_graphs(app, now), width < STATUS_NARROW)]
-        .spacing(12)
+    let narrow = width < STATUS_NARROW;
+    column![
+        power_hero_card(app, now, narrow),
+        bento_bottom(app, now, narrow)
+    ]
+    .spacing(12)
+    .into()
+}
+
+fn active_profile(app: &App) -> Option<&Profile> {
+    let name = &app.status.as_ref().ok()?.active_profile;
+    app.loaded.as_ref().ok()?.cfg.profiles.get(name)
+}
+
+fn swatch(secondary: bool) -> Element<'static, Message> {
+    container(space())
+        .width(8)
+        .height(8)
+        .style(move |t: &Theme| container::Style {
+            background: Some(
+                if secondary {
+                    secondary_accent(t)
+                } else {
+                    t.palette().primary
+                }
+                .into(),
+            ),
+            border: Border {
+                radius: 4.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
         .into()
 }
 
-/// The power axis top and step for the chip's boost limit.
-fn power_axis(app: &App) -> (u32, u32) {
-    power_axis_scale(app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w))
+fn big_readout<'a>(
+    value: Option<f32>,
+    decimals: usize,
+    unit: &'static str,
+) -> Element<'a, Message> {
+    let num = value.map_or_else(|| "–".to_string(), |v| format!("{v:.decimals$}"));
+    row![
+        text(num).font(BOLD).size(26),
+        text(unit).style(muted).size(13)
+    ]
+    .spacing(4)
+    .align_y(Alignment::End)
+    .into()
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "watts are small non-negative numbers"
+)]
+fn shared_power_axis(app: &App, bat_pts: &[(f32, f32)], bat_val: Option<f32>) -> (u32, u32) {
+    let base_w = app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w);
+    let bat_peak = bat_pts.iter().map(|(_, v)| *v).fold(0.0_f32, f32::max);
+    let ceil = if bat_pts.is_empty() && bat_val.is_none() {
+        base_w
+    } else {
+        base_w.max(bat_peak.ceil() as u32).max(35)
+    };
+    power_axis_scale(ceil)
 }
 
 #[expect(clippy::cast_precision_loss, reason = "watts are small")]
-fn status_gauges(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
+fn power_hero_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
     let st = app.status.as_ref().ok();
-    let gauge = |label, g: Gauge| -> Element<'_, Message> {
-        card(column![title(label), canvas(g).width(Length::Fill).height(190)].spacing(4))
-            .width(Length::Fill)
-            .into()
+    let profile = active_profile(app);
+    let power_val = st.and(app.power.fresh(now));
+    let power_pts = if st.is_some() {
+        app.power.points(now)
+    } else {
+        vec![]
     };
-    [
-        gauge(
-            "Temperature",
-            Gauge {
-                value: app.temp.fresh(now),
-                max: 100.0,
-                unit: "°C",
-                decimals: 0,
-            },
-        ),
-        gauge(
-            "Power usage",
-            Gauge {
-                value: st.and(app.power.fresh(now)),
-                max: power_axis(app).0 as f32,
-                unit: "Watts",
-                decimals: 1,
-            },
-        ),
-        gauge(
-            "CPU clock",
-            Gauge {
-                value: app.clock.fresh(now),
-                max: app.max_clock_ghz.unwrap_or(4.0),
-                unit: "GHz",
-                decimals: 1,
-            },
-        ),
-        gauge(
-            "CPU usage",
-            Gauge {
-                value: app.usage.fresh(now),
-                max: 100.0,
-                unit: "%",
-                decimals: 0,
-            },
-        ),
-    ]
-}
+    let bat_val = app.battery_w.fresh(now);
+    let bat_pts = app.battery_w.points(now);
+    let (w_max, w_step) = shared_power_axis(app, &bat_pts, bat_val);
+    let (lim_a, lim_b) = profile.map_or((None, None), |p| {
+        (Some(p.stapm_w as f32), Some(p.fast_w as f32))
+    });
 
-fn status_graphs(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
-    let st = app.status.as_ref().ok();
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a clock of a few GHz, rounded up"
-    )]
-    let clock_axis = app.max_clock_ghz.unwrap_or(4.0).ceil().max(1.0) as u32;
-    let (power_max, power_step) = power_axis(app);
-    let graph = |label, g: Graph| -> Element<'_, Message> {
-        card(column![title(label), canvas(g).width(Length::Fill).height(180)].spacing(4))
+    let metric_block = |label_text: &'static str,
+                        secondary: bool,
+                        val: Option<f32>,
+                        a: Option<f32>,
+                        b: Option<f32>| {
+        column![
+            row![swatch(secondary), text(label_text).style(muted).size(12.5)]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            big_readout(val, 1, "W"),
+            canvas(SegmentedBar {
+                value: val,
+                max: w_max as f32,
+                segments: 20,
+                secondary,
+                limit_a: a,
+                limit_b: b,
+            })
             .width(Length::Fill)
-            .into()
+            .height(15),
+        ]
+        .spacing(4)
     };
-    [
-        graph(
-            "Temperature",
-            Graph {
-                points: app.temp.points(now),
-                y_min: 20,
-                y_max: 100,
-                step: 20,
-                unit: "°C",
-            },
-        ),
-        graph(
-            "Power usage",
-            Graph {
-                points: if st.is_some() {
-                    app.power.points(now)
-                } else {
-                    vec![]
-                },
-                y_min: 0,
-                y_max: power_max,
-                step: power_step,
+
+    let left = column![
+        title("Power"),
+        metric_block("Power usage", false, power_val, lim_a, lim_b),
+        metric_block("Battery draw", true, bat_val, None, None),
+    ]
+    .spacing(12);
+
+    let mut limit_lines = Vec::new();
+    if let Some(p) = profile {
+        limit_lines.push(LimitLine {
+            value: p.stapm_w as f32,
+            tag: Some(format!("{} W", p.stapm_w)),
+            faint: false,
+        });
+        limit_lines.push(LimitLine {
+            value: p.fast_w as f32,
+            tag: Some(format!("{} W", p.fast_w)),
+            faint: true,
+        });
+    }
+
+    let chart = canvas(Chart {
+        y_min: 0,
+        y_max: w_max,
+        step: w_step,
+        right_axis: None,
+        limit_lines,
+        series: vec![
+            Series {
+                points: power_pts,
+                kind: SeriesKind::Area { fill_alpha: 0.18 },
+                color: SeriesColor::Primary,
+                axis: SeriesAxis::Left,
                 unit: "W",
+                decimals: 1,
             },
-        ),
-        graph(
-            "CPU clock",
-            Graph {
-                points: app.clock.points(now),
-                y_min: 0,
-                y_max: clock_axis,
-                step: 1,
-                unit: "GHz",
+            Series {
+                points: bat_pts,
+                kind: SeriesKind::Line,
+                color: SeriesColor::Secondary,
+                axis: SeriesAxis::Left,
+                unit: "W",
+                decimals: 1,
             },
-        ),
-        graph(
-            "CPU usage",
-            Graph {
-                points: app.usage.points(now),
-                y_min: 0,
-                y_max: 100,
-                step: 25,
-                unit: "%",
-            },
-        ),
-    ]
+        ],
+    });
+
+    if narrow {
+        card(column![left, chart.width(Length::Fill).height(180)].spacing(12))
+            .width(Length::Fill)
+            .into()
+    } else {
+        card(
+            row![
+                left.width(245).height(Length::Fill),
+                chart.width(Length::Fill).height(Length::Fill)
+            ]
+            .spacing(16)
+            .height(196),
+        )
+        .width(Length::Fill)
+        .into()
+    }
 }
 
-/// Four cards as a 2×2 grid, or one column when `narrow`.
-fn grid(cards: [Element<'_, Message>; 4], narrow: bool) -> Element<'_, Message> {
-    let [a, b, c, d] = cards;
-    column![pair(a, b, narrow), pair(c, d, narrow)]
-        .spacing(12)
-        .into()
+fn bento_bottom(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
+    let profile = active_profile(app);
+    let cpu = cpu_card(app, profile, now, narrow);
+    let temp = temperature_card(app, profile, now, narrow);
+    let igpu = igpu_card(app, now, narrow);
+    if narrow {
+        column![cpu, temp, igpu].spacing(12).into()
+    } else {
+        let right_stack = column![temp, igpu]
+            .spacing(12)
+            .width(Length::FillPortion(92))
+            .height(Length::Fill);
+        row![cpu, right_stack]
+            .spacing(12)
+            .height(Length::Fixed(BENTO_BOTTOM_HEIGHT))
+            .into()
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "clock GHz values are small positive numbers"
+)]
+fn cpu_card<'a>(
+    app: &'a App,
+    profile: Option<&Profile>,
+    now: Instant,
+    narrow: bool,
+) -> Element<'a, Message> {
+    let clock_val = app.clock.fresh(now);
+    let usage_val = app.usage.fresh(now);
+    let max_clock = app.max_clock_ghz.unwrap_or(4.0);
+    let clock_axis = max_clock.ceil().max(1.0) as u32;
+    let clock_cap = profile
+        .and_then(|p| p.max_clock_mhz)
+        .map(|m| m as f32 / 1000.0);
+
+    let clock_gauge = canvas(Gauge {
+        value: clock_val,
+        max: max_clock,
+        unit: "GHz",
+        decimals: 1,
+        limit: clock_cap,
+        compact: true,
+    })
+    .width(Length::FillPortion(1))
+    .height(114);
+
+    let usage_block = column![
+        row![
+            text("CPU usage").style(muted).size(12.5),
+            space::horizontal(),
+            big_readout(usage_val, 0, "%")
+        ]
+        .align_y(Alignment::Center),
+        canvas(SegmentedBar {
+            value: usage_val,
+            max: 100.0,
+            segments: 16,
+            secondary: false,
+            limit_a: None,
+            limit_b: None,
+        })
+        .width(Length::Fill)
+        .height(18)
+    ]
+    .spacing(8)
+    .width(Length::FillPortion(1));
+
+    let cpu_chart = canvas(Chart {
+        y_min: 0,
+        y_max: 100,
+        step: 25,
+        right_axis: Some((0, clock_axis, 1)),
+        limit_lines: vec![],
+        series: vec![
+            Series {
+                points: app.usage.points(now),
+                kind: SeriesKind::Bars { fill_alpha: 0.28 },
+                color: SeriesColor::Primary,
+                axis: SeriesAxis::Left,
+                unit: "%",
+                decimals: 0,
+            },
+            Series {
+                points: app.clock.points(now),
+                kind: SeriesKind::Step,
+                color: SeriesColor::Primary,
+                axis: SeriesAxis::Right,
+                unit: "GHz",
+                decimals: 1,
+            },
+        ],
+    })
+    .width(Length::Fill)
+    .height(if narrow {
+        Length::Fixed(164.0)
+    } else {
+        Length::Fill
+    });
+
+    card(
+        column![
+            title("CPU"),
+            row![clock_gauge, usage_block]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            cpu_chart
+        ]
+        .spacing(12),
+    )
+    .width(if narrow {
+        Length::Fill
+    } else {
+        Length::FillPortion(108)
+    })
+    .height(if narrow { Length::Shrink } else { Length::Fill })
+    .into()
+}
+
+#[expect(clippy::cast_precision_loss, reason = "temperature °C fits in f32")]
+fn temperature_card<'a>(
+    app: &'a App,
+    profile: Option<&Profile>,
+    now: Instant,
+    narrow: bool,
+) -> Element<'a, Message> {
+    let temp_val = app.temp.fresh(now);
+    let temp_limits = profile
+        .map(|p| {
+            vec![LimitLine {
+                value: p.temp_c as f32,
+                tag: Some(format!("{}°", p.temp_c)),
+                faint: false,
+            }]
+        })
+        .unwrap_or_default();
+    let temp_chart = canvas(Chart {
+        y_min: 20,
+        y_max: 100,
+        step: 20,
+        right_axis: None,
+        limit_lines: temp_limits,
+        series: vec![Series {
+            points: app.temp.points(now),
+            kind: SeriesKind::Area { fill_alpha: 0.22 },
+            color: SeriesColor::Primary,
+            axis: SeriesAxis::Left,
+            unit: "°C",
+            decimals: 0,
+        }],
+    })
+    .width(Length::Fill)
+    .height(if narrow {
+        Length::Fixed(124.0)
+    } else {
+        Length::Fill
+    });
+
+    card(
+        column![
+            row![
+                title("Temperature"),
+                space::horizontal(),
+                big_readout(temp_val, 0, "°C")
+            ]
+            .align_y(Alignment::Center),
+            temp_chart
+        ]
+        .spacing(8),
+    )
+    .width(Length::Fill)
+    .height(if narrow {
+        Length::Shrink
+    } else {
+        Length::FillPortion(57)
+    })
+    .into()
+}
+
+fn igpu_card(app: &App, now: Instant, narrow: bool) -> Element<'_, Message> {
+    let gpu_val = app.gpu_usage.fresh(now);
+    let gpu_clock = app
+        .gpu_clock_fresh(now)
+        .map_or_else(|| "–".to_string(), |c| format!("{c:.1} GHz"));
+    let half_arc = canvas(HalfArc {
+        value: gpu_val,
+        max: 100.0,
+        unit: "%",
+        decimals: 0,
+        secondary: true,
+    })
+    .width(122)
+    .height(if narrow {
+        Length::Fixed(86.0)
+    } else {
+        Length::Fill
+    });
+    let gpu_chart = canvas(Chart {
+        y_min: 0,
+        y_max: 100,
+        step: 50,
+        right_axis: None,
+        limit_lines: vec![],
+        series: vec![Series {
+            points: app.gpu_usage.points(now),
+            kind: SeriesKind::Area { fill_alpha: 0.20 },
+            color: SeriesColor::Secondary,
+            axis: SeriesAxis::Left,
+            unit: "%",
+            decimals: 0,
+        }],
+    })
+    .width(Length::Fill)
+    .height(if narrow {
+        Length::Fixed(86.0)
+    } else {
+        Length::Fill
+    });
+
+    card(
+        column![
+            row![
+                title("iGPU"),
+                space::horizontal(),
+                text(gpu_clock).style(muted).size(12.5)
+            ]
+            .align_y(Alignment::Center),
+            row![half_arc, gpu_chart]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .height(if narrow { Length::Shrink } else { Length::Fill })
+        ]
+        .spacing(8),
+    )
+    .width(Length::Fill)
+    .height(if narrow {
+        Length::Shrink
+    } else {
+        Length::FillPortion(43)
+    })
+    .into()
 }
 
 fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
@@ -649,7 +932,7 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
             column![
                 header,
                 rule::horizontal(1),
-                scrollable(Column::with_children(items).spacing(2)).height(Length::Fill)
+                scroll(Column::with_children(items).spacing(2)).height(Length::Fill)
             ]
             .spacing(6),
         )
@@ -660,9 +943,9 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
         })
         .width(Length::Fill);
         if narrow {
-            scrollable(column![list.width(Length::Fill).height(220), editor].spacing(12)).into()
+            scroll(column![list.width(Length::Fill).height(220), editor].spacing(12)).into()
         } else {
-            row![list.width(250), scrollable(editor)].spacing(12).into()
+            row![list.width(250), scroll(editor)].spacing(12).into()
         }
     })
     .into()
@@ -908,6 +1191,8 @@ fn power_rows<'a>(
             max: env.stapm_max_w as f32,
             unit: "Watts",
             decimals: 0,
+            limit: None,
+            compact: false,
         })
         .width(Length::Fill)
         .height(190),
@@ -1179,8 +1464,7 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
 }
 
 fn settings(app: &App) -> Element<'_, Message> {
-    responsive(move |size| scrollable(settings_rows(app, size.width < SETTINGS_NARROW)).into())
-        .into()
+    responsive(move |size| scroll(settings_rows(app, size.width < SETTINGS_NARROW)).into()).into()
 }
 
 fn theme_row(app: &App) -> Element<'_, Message> {
@@ -1203,6 +1487,22 @@ fn theme_row(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+fn scale_row(app: &App) -> Element<'_, Message> {
+    let cur = app.prefs.scale_percent();
+    let mut choices = prefs::SCALE_CHOICES.to_vec();
+    if !choices.contains(&cur) {
+        choices.push(cur);
+        choices.sort_unstable();
+    }
+    let opt = |n: u16| Opt {
+        value: n,
+        label: format!("{n}%"),
+    };
+    pick(choices.into_iter().map(opt).collect(), opt(cur), |o| {
+        Message::SetScale(o.value)
+    })
+}
+
 fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
     let field = |label: &'static str, control: Element<'a, Message>| -> Element<'a, Message> {
         if narrow {
@@ -1223,6 +1523,7 @@ fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
         .on_toggle_maybe(app.autostart.map(|_| Message::SetAutostart));
     let mut general = vec![
         field("Theme", theme),
+        field("Scale", scale_row(app)),
         field("Start at login", start_at_login.into()),
     ];
     let mut power_card = None;
@@ -1323,7 +1624,7 @@ fn about(app: &App) -> Element<'_, Message> {
         .map(|(l, v)| field(l, text(*v).into()))
         .collect();
     credits.push(field("Source", source.into()));
-    scrollable(
+    scroll(
         column![
             section(Column::new(), device),
             section(title("Credits"), credits)

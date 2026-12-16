@@ -7,7 +7,7 @@ mod state;
 
 use anyhow::Context;
 use clap::Parser;
-use daemon::{Daemon, Host};
+use daemon::{Daemon, Host, Sample};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -93,6 +93,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     } else {
         Box::new(Ryzenadj::new(&args.ryzenadj))
     };
+    let amd_gpu = sensors::find_amd_gpu(&args.sys_root.join("sys/class/drm"));
     let mut daemon = Daemon::new(
         args.config,
         args.state_dir.join("state.json"),
@@ -143,9 +144,14 @@ fn run(args: Args) -> anyhow::Result<()> {
             prev_times = times;
             daemon.sample(
                 Instant::now(),
-                k10temp.as_deref().and_then(sensors::read_temp_c),
-                sensors::read_clock_ghz(std::path::Path::new(sensors::CPU_ROOT)),
-                usage,
+                Sample {
+                    temp_c: k10temp.as_deref().and_then(sensors::read_temp_c),
+                    clock_ghz: sensors::read_clock_ghz(std::path::Path::new(sensors::CPU_ROOT)),
+                    usage_pct: usage,
+                    gpu_usage_pct: amd_gpu.as_deref().and_then(sensors::read_gpu_usage),
+                    gpu_clock_ghz: amd_gpu.as_deref().and_then(sensors::read_gpu_clock_ghz),
+                    battery_w: power::battery_draw_w(&args.power_supply_dir),
+                },
             );
             next_tick = Instant::now() + TICK;
         }

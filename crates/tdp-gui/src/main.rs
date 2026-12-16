@@ -17,7 +17,8 @@ fn main() -> iced::Result {
         .title("Ryzen Power Manager")
         .subscription(App::subscription)
         .theme(App::theme)
+        .scale_factor(App::scale_factor)
         .exit_on_close_request(false)
-        .window_size((920.0, 760.0))
+        .window_size((app::WINDOW_WIDTH, app::WINDOW_HEIGHT))
         .run()
 }

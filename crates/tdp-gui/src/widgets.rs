@@ -7,7 +7,7 @@ use iced::widget::canvas::{
     self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, path::Arc,
 };
 use iced::widget::text::Alignment;
-use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Theme, font};
+use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme, font};
 use std::f32::consts::PI;
 
 pub fn gauge_fraction(value: f32, max: f32) -> f32 {
@@ -90,6 +90,46 @@ pub fn secondary_text(theme: &Theme) -> Color {
     theme.palette().text.scale_alpha(0.6)
 }
 
+/// Accent colour for secondary hardware series (battery draw, iGPU).
+pub fn secondary_accent(theme: &Theme) -> Color {
+    if theme.extended_palette().is_dark {
+        Color::from_rgb8(0x5e, 0xa2, 0xff)
+    } else {
+        Color::from_rgb8(0x2b, 0x6f, 0xd6)
+    }
+}
+
+/// Number of lit segments in a horizontal meter.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "segment counts and fractions are small non-negative numbers"
+)]
+pub fn segmented_lit_count(value: Option<f32>, max: f32, segments: usize) -> usize {
+    let Some(v) = value else {
+        return 0;
+    };
+    (gauge_fraction(v, max) * segments as f32).round() as usize
+}
+
+/// Maps a value in `[lo, hi]` to a vertical coordinate inside `top..=top+height`.
+pub fn y_at(v: f32, lo: f32, hi: f32, top: f32, height: f32) -> f32 {
+    top + height * (1.0 - ((v - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0))
+}
+
+/// Converts raw `(x, y)` points into horizontal-then-vertical step vertices.
+pub fn step_points(pts: impl Iterator<Item = Point>) -> Vec<Point> {
+    let mut out: Vec<Point> = Vec::new();
+    for p in pts {
+        if let Some(prev) = out.last().copied() {
+            out.push(Point::new(p.x, prev.y));
+        }
+        out.push(p);
+    }
+    out
+}
+
 fn label(content: String, position: Point, size: f32, color: Color) -> Text {
     Text {
         content,
@@ -106,6 +146,8 @@ pub struct Gauge {
     pub max: f32,
     pub unit: &'static str,
     pub decimals: usize,
+    pub limit: Option<f32>,
+    pub compact: bool,
 }
 
 impl<Message> canvas::Program<Message> for Gauge {
@@ -119,12 +161,110 @@ impl<Message> canvas::Program<Message> for Gauge {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        const WIDTH: f32 = 14.0;
+        let width = if self.compact { 10.0 } else { 14.0 };
+        let value_size = if self.compact { 24.0 } else { 36.0 };
+        let unit_size = if self.compact { 11.0 } else { 13.0 };
+        let unit_offset = if self.compact { 17.0 } else { 24.0 };
         let mut frame = Frame::new(renderer, bounds.size());
         let center = frame.center();
-        let radius = (frame.width().min(frame.height()) / 2.0 - WIDTH).max(1.0);
+        let radius = (frame.width().min(frame.height()) / 2.0 - width).max(1.0);
         let start = 0.75 * PI; // 135°, bottom left
         let sweep = 1.5 * PI; // 270°
+        let arc = |to: f32| {
+            Path::new(|b| {
+                b.arc(Arc {
+                    center,
+                    radius,
+                    start_angle: Radians(start),
+                    end_angle: Radians(start + to),
+                });
+            })
+        };
+        let stroke = |color| Stroke {
+            width,
+            line_cap: LineCap::Round,
+            ..Stroke::default().with_color(color)
+        };
+        frame.stroke(&arc(sweep), stroke(surfaces(theme).track));
+        if let Some(v) = self.value {
+            let frac = gauge_fraction(v, self.max);
+            if frac > 0.0 {
+                frame.stroke(&arc(sweep * frac), stroke(theme.palette().primary));
+            }
+        }
+        if let Some(lim) = self.limit {
+            let angle = start + sweep * gauge_fraction(lim, self.max);
+            let (sin, cos) = angle.sin_cos();
+            let inner = radius - width * 0.65;
+            let outer = radius + width * 0.65;
+            let tick = Path::line(
+                Point::new(center.x + inner * cos, center.y + inner * sin),
+                Point::new(center.x + outer * cos, center.y + outer * sin),
+            );
+            frame.stroke(
+                &tick,
+                Stroke {
+                    width: 2.0,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default().with_color(theme.palette().text.scale_alpha(0.75))
+                },
+            );
+        }
+        let value = self
+            .value
+            .map_or_else(|| "–".to_string(), |v| format!("{v:.*}", self.decimals));
+        frame.fill_text(Text {
+            align_x: Alignment::Center,
+            align_y: Vertical::Center,
+            font: Font {
+                weight: font::Weight::Bold,
+                ..Font::default()
+            },
+            ..label(value, center, value_size, theme.palette().text)
+        });
+        frame.fill_text(Text {
+            align_x: Alignment::Center,
+            align_y: Vertical::Top,
+            ..label(
+                self.unit.into(),
+                Point::new(center.x, center.y + unit_offset),
+                unit_size,
+                secondary_text(theme),
+            )
+        });
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A 180° semi-circular gauge with the value inside.
+pub struct HalfArc {
+    pub value: Option<f32>,
+    pub max: f32,
+    pub unit: &'static str,
+    pub decimals: usize,
+    pub secondary: bool,
+}
+
+impl<Message> canvas::Program<Message> for HalfArc {
+    type State = ();
+
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        const WIDTH: f32 = 10.0;
+        let mut frame = Frame::new(renderer, bounds.size());
+        let radius = ((frame.width() / 2.0 - WIDTH).min(frame.height() - WIDTH - 14.0)).max(1.0);
+        let center = Point::new(
+            frame.width() / 2.0,
+            (frame.height() - 14.0).max(radius + WIDTH),
+        );
+        let start = PI;
+        let sweep = PI;
         let arc = |to: f32| {
             Path::new(|b| {
                 b.arc(Arc {
@@ -141,10 +281,15 @@ impl<Message> canvas::Program<Message> for Gauge {
             ..Stroke::default().with_color(color)
         };
         frame.stroke(&arc(sweep), stroke(surfaces(theme).track));
+        let accent = if self.secondary {
+            secondary_accent(theme)
+        } else {
+            theme.palette().primary
+        };
         if let Some(v) = self.value {
             let frac = gauge_fraction(v, self.max);
             if frac > 0.0 {
-                frame.stroke(&arc(sweep * frac), stroke(theme.palette().primary));
+                frame.stroke(&arc(sweep * frac), stroke(accent));
             }
         }
         let value = self
@@ -152,20 +297,25 @@ impl<Message> canvas::Program<Message> for Gauge {
             .map_or_else(|| "–".to_string(), |v| format!("{v:.*}", self.decimals));
         frame.fill_text(Text {
             align_x: Alignment::Center,
-            align_y: Vertical::Center,
+            align_y: Vertical::Bottom,
             font: Font {
                 weight: font::Weight::Bold,
                 ..Font::default()
             },
-            ..label(value, center, 36.0, theme.palette().text)
+            ..label(
+                value,
+                Point::new(center.x, center.y - 4.0),
+                22.0,
+                theme.palette().text,
+            )
         });
         frame.fill_text(Text {
             align_x: Alignment::Center,
             align_y: Vertical::Top,
             ..label(
                 self.unit.into(),
-                Point::new(center.x, center.y + 24.0),
-                13.0,
+                Point::new(center.x, center.y),
+                11.0,
                 secondary_text(theme),
             )
         });
@@ -173,31 +323,139 @@ impl<Message> canvas::Program<Message> for Gauge {
     }
 }
 
-/// Five minutes of history. Hovering shows the
-/// value under the cursor.
-pub struct Graph {
+/// A horizontal segmented bar with optional limit notches.
+pub struct SegmentedBar {
+    pub value: Option<f32>,
+    pub max: f32,
+    pub segments: usize,
+    pub secondary: bool,
+    pub limit_a: Option<f32>,
+    pub limit_b: Option<f32>,
+}
+
+impl<Message> canvas::Program<Message> for SegmentedBar {
+    type State = ();
+
+    #[expect(clippy::cast_precision_loss, reason = "segment counts are small")]
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let segs = self.segments.max(1);
+        let gap = 3.0;
+        let total_w = frame.width().max(1.0);
+        let seg_w = ((total_w - gap * (segs - 1) as f32) / segs as f32).max(1.0);
+        let bar_y = 3.0;
+        let bar_h = (frame.height() - 6.0).max(4.0);
+        let lit = segmented_lit_count(self.value, self.max, segs);
+        let on_color = if self.secondary {
+            secondary_accent(theme)
+        } else {
+            theme.palette().primary
+        };
+        let off_color = surfaces(theme).track;
+
+        for i in 0..segs {
+            let x = i as f32 * (seg_w + gap);
+            let color = if i < lit { on_color } else { off_color };
+            frame.fill_rectangle(Point::new(x, bar_y), Size::new(seg_w, bar_h), color);
+        }
+
+        for (lim, alpha) in [(self.limit_a, 0.85), (self.limit_b, 0.45)] {
+            if let Some(l) = lim
+                && self.max > 0.0
+            {
+                let x =
+                    (gauge_fraction(l, self.max) * total_w).clamp(1.0, (total_w - 1.0).max(1.0));
+                frame.stroke(
+                    &Path::line(Point::new(x, 0.0), Point::new(x, frame.height())),
+                    Stroke::default()
+                        .with_color(theme.palette().text.scale_alpha(alpha))
+                        .with_width(1.8),
+                );
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeriesKind {
+    Line,
+    Area { fill_alpha: f32 },
+    Step,
+    Bars { fill_alpha: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesColor {
+    Primary,
+    Secondary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesAxis {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone)]
+pub struct LimitLine {
+    pub value: f32,
+    pub tag: Option<String>,
+    pub faint: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Series {
     /// `(seconds ago, value)`.
     pub points: Vec<(f32, f32)>,
+    pub kind: SeriesKind,
+    pub color: SeriesColor,
+    pub axis: SeriesAxis,
+    pub unit: &'static str,
+    pub decimals: usize,
+}
+
+/// Five minutes of history with one or more series and hover crosshair.
+pub struct Chart {
     pub y_min: u32,
     pub y_max: u32,
     pub step: u32,
-    pub unit: &'static str,
+    pub right_axis: Option<(u32, u32, u32)>,
+    pub limit_lines: Vec<LimitLine>,
+    pub series: Vec<Series>,
 }
 
 const WINDOW_SECS: f32 = 300.0;
 
-const LEFT: f32 = 34.0;
+const LEFT: f32 = 32.0;
 const TOP: f32 = 8.0;
 const BOTTOM: f32 = 8.0;
-const RIGHT: f32 = 8.0;
+const RIGHT_PLAIN: f32 = 8.0;
+const RIGHT_AXIS: f32 = 30.0;
 
-impl Graph {
+impl Chart {
+    fn right_pad(&self) -> f32 {
+        if self.right_axis.is_some() {
+            RIGHT_AXIS
+        } else {
+            RIGHT_PLAIN
+        }
+    }
+
     #[expect(clippy::cast_precision_loss, reason = "axis values are small")]
     fn draw_axes(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
         let grid = surfaces(theme).grid;
         let muted = secondary_text(theme);
+        let (lo, hi) = (self.y_min as f32, self.y_max as f32);
         for t in ticks(self.y_min, self.y_max, self.step) {
-            let y = self.y_at(t as f32, TOP, height);
+            let y = y_at(t as f32, lo, hi, TOP, height);
             frame.stroke(
                 &Path::line(Point::new(LEFT, y), Point::new(LEFT + width, y)),
                 Stroke::default().with_color(grid).with_width(1.0),
@@ -205,15 +463,221 @@ impl Graph {
             frame.fill_text(Text {
                 align_x: Alignment::Right,
                 align_y: Vertical::Center,
-                ..label(t.to_string(), Point::new(LEFT - 6.0, y), 11.0, muted)
+                ..label(t.to_string(), Point::new(LEFT - 6.0, y), 10.5, muted)
             });
+        }
+        if let Some((r_min, r_max, r_step)) = self.right_axis {
+            let (r_lo, r_hi) = (r_min as f32, r_max as f32);
+            for t in ticks(r_min, r_max, r_step) {
+                let y = y_at(t as f32, r_lo, r_hi, TOP, height);
+                frame.fill_text(Text {
+                    align_x: Alignment::Left,
+                    align_y: Vertical::Center,
+                    ..label(
+                        t.to_string(),
+                        Point::new(LEFT + width + 5.0, y),
+                        10.5,
+                        muted,
+                    )
+                });
+            }
         }
     }
 
     #[expect(clippy::cast_precision_loss, reason = "axis values are small")]
-    fn y_at(&self, v: f32, top: f32, height: f32) -> f32 {
+    fn draw_limits(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
         let (lo, hi) = (self.y_min as f32, self.y_max as f32);
-        top + height * (1.0 - ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0))
+        let text_color = theme.palette().text;
+        let muted = secondary_text(theme);
+        for lim in &self.limit_lines {
+            if lim.value < lo || lim.value > hi {
+                continue;
+            }
+            let y = y_at(lim.value, lo, hi, TOP, height);
+            let alpha = if lim.faint { 0.35 } else { 0.62 };
+            let dash = if lim.faint { 3.0 } else { 5.0 };
+            let gap = 4.0;
+            let mut x = LEFT;
+            while x < LEFT + width {
+                let x2 = (x + dash).min(LEFT + width);
+                frame.stroke(
+                    &Path::line(Point::new(x, y), Point::new(x2, y)),
+                    Stroke::default()
+                        .with_color(text_color.scale_alpha(alpha))
+                        .with_width(1.1),
+                );
+                x += dash + gap;
+            }
+            if let Some(tag) = &lim.tag {
+                let ty = if y < TOP + 12.0 { y + 10.0 } else { y - 4.0 };
+                frame.fill_text(Text {
+                    align_x: Alignment::Right,
+                    align_y: Vertical::Bottom,
+                    ..label(tag.clone(), Point::new(LEFT + width - 3.0, ty), 10.0, muted)
+                });
+            }
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "axis and sample counts are small"
+    )]
+    fn bounds_for(&self, axis: SeriesAxis) -> (f32, f32) {
+        match (axis, self.right_axis) {
+            (SeriesAxis::Right, Some((lo, hi, _))) => (lo as f32, hi as f32),
+            _ => (self.y_min as f32, self.y_max as f32),
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "sample counts are small")]
+    fn draw_series(&self, frame: &mut Frame, width: f32, height: f32, theme: &Theme) {
+        let bottom_y = TOP + height;
+        for sr in &self.series {
+            if sr.points.is_empty() {
+                continue;
+            }
+            let (lo, hi) = self.bounds_for(sr.axis);
+            let color = match sr.color {
+                SeriesColor::Primary => theme.palette().primary,
+                SeriesColor::Secondary => secondary_accent(theme),
+            };
+            let to_pt = |(ago, v): (f32, f32)| {
+                Point::new(
+                    x_at(ago, WINDOW_SECS, LEFT, width),
+                    y_at(v, lo, hi, TOP, height),
+                )
+            };
+            match sr.kind {
+                SeriesKind::Bars { fill_alpha } => {
+                    let bar_w = ((width / sr.points.len() as f32) * 0.62).max(2.0);
+                    let fill = color.scale_alpha(fill_alpha);
+                    for p in sr.points.iter().copied().map(to_pt) {
+                        let bh = (bottom_y - p.y).max(1.5);
+                        frame.fill_rectangle(
+                            Point::new(p.x - bar_w / 2.0, bottom_y - bh),
+                            Size::new(bar_w, bh),
+                            fill,
+                        );
+                    }
+                }
+                SeriesKind::Step if sr.points.len() > 1 => {
+                    let verts = step_points(sr.points.iter().copied().map(to_pt));
+                    let path = Path::new(|b| {
+                        let mut it = verts.iter().copied();
+                        if let Some(first) = it.next() {
+                            b.move_to(first);
+                            it.for_each(|p| b.line_to(p));
+                        }
+                    });
+                    frame.stroke(&path, Stroke::default().with_color(color).with_width(1.9));
+                }
+                SeriesKind::Area { fill_alpha } if sr.points.len() > 1 => {
+                    let pts: Vec<Point> = sr.points.iter().copied().map(to_pt).collect();
+                    if let (Some(first), Some(last)) = (pts.first().copied(), pts.last().copied()) {
+                        let area = Path::new(|b| {
+                            b.move_to(Point::new(first.x, bottom_y));
+                            for p in &pts {
+                                b.line_to(*p);
+                            }
+                            b.line_to(Point::new(last.x, bottom_y));
+                            b.close();
+                        });
+                        frame.fill(&area, color.scale_alpha(fill_alpha));
+                    }
+                    let line = Path::new(|b| {
+                        let mut it = pts.iter().copied();
+                        if let Some(first) = it.next() {
+                            b.move_to(first);
+                            it.for_each(|p| b.line_to(p));
+                        }
+                    });
+                    frame.stroke(
+                        &line,
+                        Stroke {
+                            line_join: LineJoin::Round,
+                            ..Stroke::default().with_color(color).with_width(2.0)
+                        },
+                    );
+                }
+                SeriesKind::Line | SeriesKind::Area { .. } | SeriesKind::Step
+                    if sr.points.len() > 1 =>
+                {
+                    let line = Path::new(|b| {
+                        let mut it = sr.points.iter().copied().map(to_pt);
+                        if let Some(first) = it.next() {
+                            b.move_to(first);
+                            it.for_each(|p| b.line_to(p));
+                        }
+                    });
+                    frame.stroke(
+                        &line,
+                        Stroke {
+                            line_join: LineJoin::Round,
+                            ..Stroke::default().with_color(color).with_width(2.0)
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn draw_hover(
+        &self,
+        frame: &mut Frame,
+        width: f32,
+        height: f32,
+        theme: &Theme,
+        hover_x: Option<f32>,
+    ) {
+        let Some(hx) = hover_x.filter(|x| (LEFT..=LEFT + width).contains(x)) else {
+            return;
+        };
+        let target_ago = (1.0 - (hx - LEFT) / width) * WINDOW_SECS;
+        let muted = secondary_text(theme);
+        let mut line_x: Option<f32> = None;
+        let mut parts: Vec<String> = Vec::new();
+
+        for sr in &self.series {
+            let Some(p) = nearest(&sr.points, target_ago) else {
+                continue;
+            };
+            let (lo, hi) = self.bounds_for(sr.axis);
+            let px = x_at(p.0, WINDOW_SECS, LEFT, width);
+            let py = y_at(p.1, lo, hi, TOP, height);
+            if line_x.is_none() {
+                line_x = Some(px);
+                frame.stroke(
+                    &Path::line(Point::new(px, TOP), Point::new(px, TOP + height)),
+                    Stroke::default().with_color(muted).with_width(1.0),
+                );
+            }
+            let color = match sr.color {
+                SeriesColor::Primary => theme.palette().primary,
+                SeriesColor::Secondary => secondary_accent(theme),
+            };
+            frame.fill(&Path::circle(Point::new(px, py), 4.0), color);
+            parts.push(format!("{:.*} {}", sr.decimals, p.1, sr.unit));
+        }
+
+        if let Some(px) = line_x {
+            let text = format!("{} · {}", parts.join("  |  "), ago(target_ago));
+            let right_half = px > LEFT + width / 2.0;
+            frame.fill_text(Text {
+                align_x: if right_half {
+                    Alignment::Right
+                } else {
+                    Alignment::Left
+                },
+                ..label(
+                    text,
+                    Point::new(px + if right_half { -8.0 } else { 8.0 }, TOP + 2.0),
+                    11.5,
+                    theme.palette().text,
+                )
+            });
+        }
     }
 }
 
@@ -232,7 +696,7 @@ pub fn ago(secs: f32) -> String {
     }
 }
 
-impl<Message> canvas::Program<Message> for Graph {
+impl<Message> canvas::Program<Message> for Chart {
     /// The cursor's x inside the graph, while hovering.
     type State = Option<f32>;
 
@@ -263,64 +727,12 @@ impl<Message> canvas::Program<Message> for Graph {
         _cursor: Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let width = (frame.width() - LEFT - RIGHT).max(1.0);
+        let width = (frame.width() - LEFT - self.right_pad()).max(1.0);
         let height = (frame.height() - TOP - BOTTOM).max(1.0);
-        let palette = theme.palette();
-        let muted = secondary_text(theme);
-
         self.draw_axes(&mut frame, width, height, theme);
-
-        let at = |(ago, v): (f32, f32)| {
-            Point::new(
-                x_at(ago, WINDOW_SECS, LEFT, width),
-                self.y_at(v, TOP, height),
-            )
-        };
-        if self.points.len() > 1 {
-            let line = Path::new(|b| {
-                let mut pts = self.points.iter().copied().map(at);
-                if let Some(first) = pts.next() {
-                    b.move_to(first);
-                    pts.for_each(|p| b.line_to(p));
-                }
-            });
-            frame.stroke(
-                &line,
-                Stroke {
-                    line_join: LineJoin::Round,
-                    ..Stroke::default()
-                        .with_color(palette.primary)
-                        .with_width(2.0)
-                },
-            );
-        }
-
-        let hovered = state
-            .filter(|x| (LEFT..=LEFT + width).contains(x))
-            .and_then(|x| nearest(&self.points, (1.0 - (x - LEFT) / width) * WINDOW_SECS));
-        if let Some(p) = hovered {
-            let pos = at(p);
-            frame.stroke(
-                &Path::line(Point::new(pos.x, TOP), Point::new(pos.x, TOP + height)),
-                Stroke::default().with_color(muted).with_width(1.0),
-            );
-            frame.fill(&Path::circle(pos, 4.0), palette.primary);
-            let text = format!("{:.1} {} · {}", p.1, self.unit, ago(p.0));
-            let right_half = pos.x > LEFT + width / 2.0;
-            frame.fill_text(Text {
-                align_x: if right_half {
-                    Alignment::Right
-                } else {
-                    Alignment::Left
-                },
-                ..label(
-                    text,
-                    Point::new(pos.x + if right_half { -8.0 } else { 8.0 }, TOP + 2.0),
-                    12.0,
-                    palette.text,
-                )
-            });
-        }
+        self.draw_limits(&mut frame, width, height, theme);
+        self.draw_series(&mut frame, width, height, theme);
+        self.draw_hover(&mut frame, width, height, theme, *state);
         vec![frame.into_geometry()]
     }
 
@@ -574,5 +986,23 @@ mod tests {
             Some((5.0, 2.0))
         );
         assert_eq!(nearest(&[], 1.0), None);
+        assert_eq!(
+            (
+                segmented_lit_count(Some(50.0), 100.0, 20),
+                segmented_lit_count(None, 100.0, 20),
+                segmented_lit_count(Some(120.0), 100.0, 16)
+            ),
+            (10, 0, 16)
+        );
+        assert_eq!(y_at(20.0, 20.0, 100.0, 10.0, 80.0), 90.0);
+        assert_eq!(y_at(100.0, 20.0, 100.0, 10.0, 80.0), 10.0);
+        assert_eq!(
+            step_points([Point::new(0.0, 10.0), Point::new(5.0, 20.0)].into_iter()),
+            vec![
+                Point::new(0.0, 10.0),
+                Point::new(5.0, 10.0),
+                Point::new(5.0, 20.0),
+            ]
+        );
     }
 }

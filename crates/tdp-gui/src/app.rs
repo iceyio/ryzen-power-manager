@@ -22,6 +22,8 @@ use tdp_core::validate::validate_for_cpu;
 
 pub const PINNED_MESSAGE: &str = "Used as the profile in manual mode";
 pub const UNINSTALL_RUNNING: &str = "Wait for Uninstall to finish";
+pub const WINDOW_WIDTH: f32 = 920.0;
+pub const WINDOW_HEIGHT: f32 = 760.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -73,6 +75,9 @@ pub struct App {
     pub power: History,
     pub clock: History,
     pub usage: History,
+    pub gpu_usage: History,
+    pub gpu_clock: Option<(Instant, f32)>,
+    pub battery_w: History,
     /// The CPU's top clock in GHz, the clock gauge's maximum.
     pub max_clock_ghz: Option<f32>,
     /// The About tab's label and value rows.
@@ -92,9 +97,13 @@ pub struct App {
     pub dialog_notice: Option<String>,
     /// Like `daemon_history`, for clock and usage (older daemons lack them).
     daemon_cpu_history: bool,
+    /// Like `daemon_history`, for iGPU usage/clock and battery draw.
+    daemon_gpu_history: bool,
+    daemon_battery_history: bool,
     prev_times: Option<monitor::CpuTimes>,
     prefs_path: Option<PathBuf>,
     k10temp: Option<PathBuf>,
+    amd_gpu: Option<PathBuf>,
     /// A pinned profile that was renamed: pin the new name after saving.
     repin: Option<String>,
     /// Draft, selected profile and repin from before a Reset whose save is
@@ -103,6 +112,7 @@ pub struct App {
     class: CpuClass,
     config_path: PathBuf,
     close_id: Option<window::Id>,
+    scale_override: Option<f32>,
 }
 
 /// The slider rows whose value can be typed.
@@ -141,6 +151,9 @@ pub struct Readings {
     pub power: Vec<(f32, f32)>,
     pub clock: Vec<(f32, f32)>,
     pub usage: Vec<(f32, f32)>,
+    pub gpu_usage: Vec<(f32, f32)>,
+    pub gpu_clock_ghz: Option<f32>,
+    pub battery_w: Vec<(f32, f32)>,
 }
 
 /// The Settings tiles that run something.
@@ -214,6 +227,7 @@ pub enum Message {
     SetReapply(u64),
     SetDefaultMode(Mode),
     SetTheme(ThemePref),
+    SetScale(u16),
     SystemTheme(iced::theme::Mode),
     Discard,
     Save,
@@ -315,11 +329,17 @@ fn daemon_history() -> Result<Readings, String> {
             power,
             clock,
             usage,
+            gpu_usage,
+            gpu_clock_ghz,
+            battery_w,
         }) => Ok(Readings {
             temp,
             power,
             clock,
             usage,
+            gpu_usage,
+            gpu_clock_ghz,
+            battery_w,
         }),
         Ok(Response::Error { message }) => Err(message),
         Ok(_) => Err("unexpected reply from the daemon".into()),
@@ -370,6 +390,7 @@ impl App {
         loaded: Result<Loaded, String>,
         prefs_path: Option<PathBuf>,
         k10temp: Option<PathBuf>,
+        amd_gpu: Option<PathBuf>,
         class: CpuClass,
     ) -> Self {
         let prefs = prefs_path.as_deref().map(prefs::load).unwrap_or_default();
@@ -395,6 +416,9 @@ impl App {
             power: History::new(monitor::POWER_SAMPLES),
             clock: History::new(monitor::CLOCK_SAMPLES),
             usage: History::new(monitor::USAGE_SAMPLES),
+            gpu_usage: History::new(monitor::GPU_SAMPLES),
+            gpu_clock: None,
+            battery_w: History::new(monitor::BATTERY_SAMPLES),
             max_clock_ghz: monitor::max_clock_ghz(Path::new(monitor::CPU_ROOT)),
             about: Vec::new(),
             notice: None,
@@ -406,20 +430,24 @@ impl App {
             dialog: None,
             dialog_notice: None,
             daemon_cpu_history: false,
+            daemon_gpu_history: false,
+            daemon_battery_history: false,
             prev_times: None,
             prefs_path,
             k10temp,
+            amd_gpu,
             repin: None,
             reset_undo: None,
             class,
             config_path: PathBuf::from(tdp_core::DEFAULT_CONFIG_PATH),
             close_id: None,
+            scale_override: None,
         }
     }
 
     #[cfg(test)]
     fn for_test(loaded: Loaded, prefs_path: PathBuf) -> Self {
-        Self::new(Ok(loaded), Some(prefs_path), None, CpuClass::U)
+        Self::new(Ok(loaded), Some(prefs_path), None, None, CpuClass::U)
     }
 
     pub fn boot() -> (Self, Task<Message>) {
@@ -431,8 +459,13 @@ impl App {
             std::env::var_os("HOME").as_deref(),
         );
         let k10temp = monitor::find_k10temp(Path::new(monitor::HWMON_ROOT));
+        let amd_gpu = monitor::find_amd_gpu(Path::new(monitor::DRM_ROOT));
         let loaded = load(Path::new(tdp_core::DEFAULT_CONFIG_PATH), class);
-        let mut app = Self::new(loaded, prefs_path, k10temp, class);
+        let mut app = Self::new(loaded, prefs_path, k10temp, amd_gpu, class);
+        app.scale_override = std::env::var("TDP_GUI_SCALE")
+            .ok()
+            .as_deref()
+            .and_then(prefs::parse_scale_env);
         app.refresh_about(cpu.as_ref());
         let start = Task::batch([
             system::theme().map(Message::SystemTheme),
@@ -456,6 +489,19 @@ impl App {
 
     pub fn is_dirty(&self) -> bool {
         self.draft.is_some()
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_override
+            .unwrap_or_else(|| self.prefs.scale_factor())
+    }
+
+    fn save_prefs(&mut self, what: &str) {
+        if let Some(path) = &self.prefs_path
+            && let Err(e) = prefs::save(path, &self.prefs)
+        {
+            self.notice = Some(format!("Cannot save the {what}: {e}"));
+        }
     }
 
     /// Why `name` can't be deleted while the daemon has it pinned. Deleting
@@ -575,34 +621,51 @@ impl App {
         self.renaming = None;
     }
 
+    pub fn gpu_clock_fresh(&self, now: Instant) -> Option<f32> {
+        let (at, ghz) = self.gpu_clock?;
+        (now.saturating_duration_since(at) <= monitor::MAX_AGE).then_some(ghz)
+    }
+
     /// Readings the daemon does not record for us, once a second.
     fn sample_locally(&mut self) {
-        if self.daemon_history && self.daemon_cpu_history {
-            return;
-        }
         let now = Instant::now();
         if !self.daemon_history
             && let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c)
         {
             self.temp.push(now, t);
         }
-        if self.daemon_cpu_history {
-            return;
+        if !self.daemon_cpu_history {
+            // Read every second, so the first usage delta is ready after one tick.
+            let times = std::fs::read_to_string(monitor::PROC_STAT)
+                .ok()
+                .and_then(|s| monitor::read_cpu_times(&s));
+            let usage = self
+                .prev_times
+                .zip(times)
+                .and_then(|(p, c)| monitor::usage_percent(p, c));
+            self.prev_times = times;
+            if let Some(c) = monitor::read_clock_ghz(Path::new(monitor::CPU_ROOT)) {
+                self.clock.push(now, c);
+            }
+            if let Some(u) = usage {
+                self.usage.push(now, u);
+            }
         }
-        // Read every second, so the first usage delta is ready after one tick.
-        let times = std::fs::read_to_string(monitor::PROC_STAT)
-            .ok()
-            .and_then(|s| monitor::read_cpu_times(&s));
-        let usage = self
-            .prev_times
-            .zip(times)
-            .and_then(|(p, c)| monitor::usage_percent(p, c));
-        self.prev_times = times;
-        if let Some(c) = monitor::read_clock_ghz(Path::new(monitor::CPU_ROOT)) {
-            self.clock.push(now, c);
+        if !self.daemon_gpu_history
+            && let Some(dev) = self.amd_gpu.as_deref()
+        {
+            if let Some(u) = monitor::read_gpu_usage(dev) {
+                self.gpu_usage.push(now, u);
+            }
+            if let Some(c) = monitor::read_gpu_clock_ghz(dev) {
+                self.gpu_clock = Some((now, c));
+            }
         }
-        if let Some(u) = usage {
-            self.usage.push(now, u);
+        if !self.daemon_battery_history
+            && let Some(w) =
+                tdp_core::power::battery_draw_w(Path::new(tdp_core::power::SYSFS_POWER_SUPPLY))
+        {
+            self.battery_w.push(now, w);
         }
     }
 
@@ -613,6 +676,8 @@ impl App {
         let Ok(r) = r else {
             self.daemon_history = false;
             self.daemon_cpu_history = false;
+            self.daemon_gpu_history = false;
+            self.daemon_battery_history = false;
             return;
         };
         // Without any daemon temperature, keep reading k10temp here.
@@ -626,6 +691,17 @@ impl App {
         if self.daemon_cpu_history {
             self.clock = History::from_points(monitor::CLOCK_SAMPLES, now, &r.clock);
             self.usage = History::from_points(monitor::USAGE_SAMPLES, now, &r.usage);
+        }
+        self.daemon_gpu_history = !r.gpu_usage.is_empty() || r.gpu_clock_ghz.is_some();
+        if !r.gpu_usage.is_empty() {
+            self.gpu_usage = History::from_points(monitor::GPU_SAMPLES, now, &r.gpu_usage);
+        }
+        if let Some(c) = r.gpu_clock_ghz {
+            self.gpu_clock = Some((now, c));
+        }
+        self.daemon_battery_history = !r.battery_w.is_empty();
+        if self.daemon_battery_history {
+            self.battery_w = History::from_points(monitor::BATTERY_SAMPLES, now, &r.battery_w);
         }
     }
 
@@ -1102,6 +1178,24 @@ impl App {
         }
     }
 
+    /// Messages from the Power source and Mode at startup settings.
+    fn update_daemon(&mut self, m: Message) {
+        match m {
+            Message::SetAc(p) => self.set_daemon(|d| d.ac_profile = p),
+            Message::SetBattery(p) => self.set_daemon(|d| d.battery_profile = p),
+            Message::SetLowBattery(p) => {
+                self.edit(|c| {
+                    edit::set_low_battery(c, p);
+                    Ok(())
+                });
+            }
+            Message::SetLowPercent(n) => self.set_daemon(|d| d.low_battery_percent = Some(n)),
+            Message::SetReapply(s) => self.set_daemon(|d| d.reapply_interval_secs = s),
+            Message::SetDefaultMode(mode) => self.set_daemon(|d| d.default_mode = mode),
+            _ => {}
+        }
+    }
+
     pub fn update(&mut self, m: Message) -> Task<Message> {
         self.settle_value_edit(&m);
         match m {
@@ -1141,24 +1235,23 @@ impl App {
             | Message::SetMaxClock(_)
             | Message::SetUndervolt(_)
             | Message::SetOpt(..)) => self.update_profile(m),
-            Message::SetAc(p) => self.set_daemon(|d| d.ac_profile = p),
-            Message::SetBattery(p) => self.set_daemon(|d| d.battery_profile = p),
-            Message::SetLowBattery(p) => {
-                self.edit(|c| {
-                    edit::set_low_battery(c, p);
-                    Ok(())
-                });
-            }
-            Message::SetLowPercent(n) => self.set_daemon(|d| d.low_battery_percent = Some(n)),
-            Message::SetReapply(s) => self.set_daemon(|d| d.reapply_interval_secs = s),
-            Message::SetDefaultMode(mode) => self.set_daemon(|d| d.default_mode = mode),
+            m @ (Message::SetAc(_)
+            | Message::SetBattery(_)
+            | Message::SetLowBattery(_)
+            | Message::SetLowPercent(_)
+            | Message::SetReapply(_)
+            | Message::SetDefaultMode(_)) => self.update_daemon(m),
             Message::SetTheme(t) => {
                 self.prefs.theme = t;
-                if let Some(path) = &self.prefs_path
-                    && let Err(e) = prefs::save(path, &self.prefs)
-                {
-                    self.notice = Some(format!("Cannot save the theme: {e}"));
-                }
+                self.save_prefs("theme");
+            }
+            Message::SetScale(s) => {
+                self.prefs.scale = s.clamp(prefs::SCALE_MIN, prefs::SCALE_MAX);
+                self.scale_override = None;
+                self.save_prefs("scale");
+                return window::oldest().and_then(|id| {
+                    window::resize(id, iced::Size::new(WINDOW_WIDTH, WINDOW_HEIGHT))
+                });
             }
             Message::SystemTheme(mode) => self.system_dark = mode == iced::theme::Mode::Dark,
             Message::Discard if !self.locked() => {
@@ -1343,6 +1436,18 @@ mod tests {
     }
 
     #[test]
+    fn scale_saves_at_once_and_is_not_a_config_edit() {
+        let mut a = app_with(DEFAULT_CONFIG_TOML, "scale");
+        a.scale_override = Some(1.5);
+        send(&mut a, Message::SetScale(125));
+        assert!(!a.is_dirty());
+        assert_eq!(a.scale_factor(), 1.25);
+        let path = a.prefs_path.clone().unwrap();
+        assert_eq!(prefs::load(&path).scale, 125);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn mode_requests() {
         let s = sample_status(Mode::Auto, "balanced");
         assert_eq!(
@@ -1457,8 +1562,9 @@ mod tests {
     }
 
     #[test]
-    fn history_seeds_all_four_series() {
+    fn history_seeds_all_six_series() {
         let mut a = app();
+        let now = Instant::now();
         send(
             &mut a,
             Message::History(Ok(Readings {
@@ -1466,17 +1572,31 @@ mod tests {
                 power: vec![(0.0, 5.0)],
                 clock: vec![(0.0, 2.1)],
                 usage: vec![(0.0, 34.0)],
+                gpu_usage: vec![(0.0, 74.0)],
+                gpu_clock_ghz: Some(1.5),
+                battery_w: vec![(0.0, 18.4)],
             })),
         );
         assert_eq!(a.clock.latest(), Some(2.1));
         assert_eq!(a.usage.latest(), Some(34.0));
+        assert_eq!(a.gpu_usage.latest(), Some(74.0));
+        assert_eq!(a.gpu_clock_fresh(now), Some(1.5));
+        assert_eq!(a.battery_w.latest(), Some(18.4));
+        assert_eq!(
+            a.gpu_clock_fresh(now + monitor::MAX_AGE + Duration::from_secs(1)),
+            None
+        );
     }
 
     #[test]
-    fn older_daemon_keeps_local_clock() {
+    fn older_daemon_keeps_local_clock_gpu_and_battery() {
         let mut a = app();
-        a.clock.push(Instant::now(), 1.8);
-        a.usage.push(Instant::now(), 12.0);
+        let now = Instant::now();
+        a.clock.push(now, 1.8);
+        a.usage.push(now, 12.0);
+        a.gpu_usage.push(now, 40.0);
+        a.gpu_clock = Some((now, 1.1));
+        a.battery_w.push(now, 14.2);
         send(
             &mut a,
             Message::History(Ok(Readings {
@@ -1485,9 +1605,17 @@ mod tests {
             })),
         );
         assert_eq!(
-            (a.clock.latest(), a.usage.latest()),
-            (Some(1.8), Some(12.0))
+            (
+                a.clock.latest(),
+                a.usage.latest(),
+                a.gpu_usage.latest(),
+                a.gpu_clock_fresh(now),
+                a.battery_w.latest()
+            ),
+            (Some(1.8), Some(12.0), Some(40.0), Some(1.1), Some(14.2))
         );
+        assert!(!a.daemon_gpu_history);
+        assert!(!a.daemon_battery_history);
     }
 
     #[test]
@@ -1747,6 +1875,7 @@ mod tests {
         let mut a = App::new(
             Err("cannot parse config".into()),
             Some(dir.join("gui.toml")),
+            None,
             None,
             CpuClass::U,
         );
