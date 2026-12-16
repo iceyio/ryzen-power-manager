@@ -1,11 +1,13 @@
 //! Core library for ryzen-tdp-manager.
 //!
 //! Everything here except [`backend::Ryzenadj`], [`cpu::detect`],
+//! [`cpu::amd_gpu_count`], [`access::detect`],
 //! [`cpufreq::read_caps`] / [`cpufreq::apply`],
 //! [`power::ac_online`], [`resume::suspended_time`], the readers in
 //! [`sensors`] and [`health::config_ok`] / [`health::find_in_path`] is free of
 //! I/O, so the validation and policy logic can be unit-tested.
 
+pub mod access;
 pub mod apply;
 pub mod backend;
 pub mod config;

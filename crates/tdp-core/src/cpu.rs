@@ -122,6 +122,26 @@ pub fn detect() -> std::io::Result<Cpu> {
     })
 }
 
+/// Counts AMD (`0x1002`) GPUs under `root/sys/class/drm/card<N>`; connector
+/// entries like `card1-eDP-1` and `renderD*` nodes don't count.
+pub fn amd_gpu_count(root: &std::path::Path) -> usize {
+    let Ok(dir) = std::fs::read_dir(root.join("sys/class/drm")) else {
+        return 0;
+    };
+    dir.flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let n = name.to_string_lossy();
+            n.strip_prefix("card")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter(|e| {
+            std::fs::read_to_string(e.path().join("device/vendor"))
+                .is_ok_and(|v| v.trim() == "0x1002")
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +225,30 @@ mod tests {
             split_model("AMD Ryzen 7 5800H"),
             ("AMD Ryzen 7 5800H", None)
         );
+    }
+
+    #[test]
+    fn counts_amd_gpus() {
+        let root = std::env::temp_dir().join(format!("tdp-core-gpu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let drm = root.join("sys/class/drm");
+        for (name, vendor) in [
+            ("card0", Some("0x1002\n")),
+            ("card1", Some("0x1002\n")),
+            ("card2", Some("0x8086\n")),
+            ("card1-eDP-1", Some("0x1002\n")),
+            ("renderD128", Some("0x1002\n")),
+            ("card", Some("0x1002\n")),
+            ("card3", None),
+        ] {
+            let dev = drm.join(name).join("device");
+            std::fs::create_dir_all(&dev).unwrap();
+            if let Some(v) = vendor {
+                std::fs::write(dev.join("vendor"), v).unwrap();
+            }
+        }
+        assert_eq!(amd_gpu_count(&root), 2);
+        assert_eq!(amd_gpu_count(&root.join("nope")), 0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
