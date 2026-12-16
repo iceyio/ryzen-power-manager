@@ -1,8 +1,10 @@
 //! The Settings actions: privileged `tdpctl` commands, the service log,
 //! the service state and the Repair checks.
 
+use crate::prefs;
 use crate::save::{self, SaveOutcome};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tdp_core::config::Config;
 use tdp_core::cpu::CpuClass;
@@ -27,7 +29,7 @@ impl Cmd {
             Self::Repair => &["repair"],
             Self::RepairAllowBootFix => &["repair", "--yes"],
             Self::Restart => &["restart"],
-            Self::Uninstall => &["uninstall"],
+            Self::Uninstall => &["uninstall", "--yes"],
         }
     }
 }
@@ -154,18 +156,31 @@ pub fn autostart_on(is_enabled_stdout: &str) -> bool {
     is_enabled_stdout.trim() == "enabled"
 }
 
-fn autostart_override_path() -> Option<std::path::PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
-    Some(config.join("autostart/tdp-tray.desktop"))
+/// Parses `systemctl --user is-enabled` stdout; empty output means the user
+/// manager could not be queried.
+pub fn parse_autostart(is_enabled_stdout: &str) -> Option<bool> {
+    (!is_enabled_stdout.trim().is_empty()).then(|| autostart_on(is_enabled_stdout))
+}
+
+pub(crate) fn autostart_override_path_from(
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    Some(prefs::xdg_config_dir(xdg_config_home, home)?.join("autostart/tdp-tray.desktop"))
+}
+
+fn autostart_override_path() -> Option<PathBuf> {
+    autostart_override_path_from(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
 }
 
 /// Blocking: whether the tray starts at login. `None` when the user
 /// service manager can't be asked.
 pub fn read_autostart() -> Option<bool> {
     stdout_of(Command::new("systemctl").args(["--user", "is-enabled", TRAY_UNIT]))
-        .map(|out| autostart_on(&out))
+        .and_then(|out| parse_autostart(&out))
 }
 
 fn user_systemctl(args: &[&str]) -> Result<(), String> {
@@ -313,6 +328,7 @@ mod tests {
     fn only_the_allow_dialog_passes_yes() {
         assert_eq!(Cmd::Repair.args(), ["repair"]);
         assert_eq!(Cmd::RepairAllowBootFix.args(), ["repair", "--yes"]);
+        assert_eq!(Cmd::Uninstall.args(), ["uninstall", "--yes"]);
     }
 
     #[test]
@@ -328,7 +344,28 @@ mod tests {
         assert!(!autostart_on("masked\n"));
         assert!(!autostart_on("disabled\n"));
         assert!(!autostart_on(""));
+        assert_eq!(parse_autostart("enabled\n"), Some(true));
+        assert_eq!(parse_autostart("disabled\n"), Some(false));
+        assert_eq!(parse_autostart("masked\n"), Some(false));
+        assert_eq!(parse_autostart(""), None);
+        assert_eq!(parse_autostart("  \n"), None);
         assert!(AUTOSTART_OVERRIDE.contains("Hidden=true"));
+    }
+
+    #[test]
+    fn autostart_override_ignores_empty_xdg_config_home() {
+        assert_eq!(
+            autostart_override_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.config/autostart/tdp-tray.desktop"))
+        );
+        assert_eq!(
+            autostart_override_path_from(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/xdg/autostart/tdp-tray.desktop"))
+        );
+        assert_eq!(
+            autostart_override_path_from(Some(OsStr::new("")), Some(OsStr::new(""))),
+            None
+        );
     }
 
     #[test]

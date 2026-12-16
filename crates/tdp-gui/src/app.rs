@@ -709,7 +709,7 @@ impl App {
             }),
             Message::SetBoost(on) => self.edit_selected(|p| p.boost = Some(on)),
             Message::SetMaxClock(mhz) => self.edit_selected(|p| p.max_clock_mhz = Some(mhz)),
-            Message::SetUndervolt(n) => self.edit_selected(|p| p.undervolt = Some(n)),
+            Message::SetUndervolt(n) => self.edit_selected(|p| p.undervolt = (n != 0).then_some(n)),
             Message::SetOpt(o, v) => self.edit_selected(|p| edit::set_opt(p, o, v)),
             Message::SetField(f, v) => {
                 let (Ok(loaded), sel) = (&self.loaded, self.selected.clone()) else {
@@ -794,7 +794,9 @@ impl App {
             ValueKey::Field(f) => self.edit_selected(|p| edit::set_field(p, f, v as u32, &env)),
             ValueKey::Opt(o) => self.edit_selected(|p| edit::set_opt(p, o, Some(v as u32))),
             ValueKey::MaxClock => self.edit_selected(|p| p.max_clock_mhz = Some(v as u32)),
-            ValueKey::Undervolt => self.edit_selected(|p| p.undervolt = Some(v as i32)),
+            ValueKey::Undervolt => {
+                self.edit_selected(|p| p.undervolt = (v as i32 != 0).then_some(v as i32));
+            }
         }
     }
 
@@ -943,7 +945,7 @@ impl App {
                 self.dialog = Some(Dialog::Uninstall);
                 self.dialog_notice = Some(msg);
             }
-            Action::Restart | Action::Redetect | Action::Reset => {
+            Action::Restart | Action::Redetect => {
                 self.notice = Some(msg);
                 if a == Action::Redetect && saved {
                     let cpu = tdp_core::cpu::detect().ok();
@@ -951,6 +953,8 @@ impl App {
                     self.refresh_about(cpu.as_ref());
                 }
             }
+            // Reset saves through Message::Saved instead of ActionDone.
+            Action::Reset => {}
         }
         Task::none()
     }
@@ -1081,6 +1085,8 @@ impl App {
             | Message::SetOpt(..)
             | Message::SetMaxClock(_)
             | Message::SetUndervolt(_)
+            | Message::Delete(_)
+            | Message::Reload
             | Message::Discard => self.value_edit = None,
             Message::Save
             | Message::Select(_)
@@ -1254,6 +1260,7 @@ mod tests {
     fn status_with_caps() -> Status {
         let mut s = sample_status(Mode::Auto, "balanced");
         s.capabilities.cpu.governors = vec!["ondemand".into(), "performance".into()];
+        s.capabilities.cpu.boost = true;
         s.capabilities.cpu.clock_mhz = Some((1400, 3700));
         s.stock_governor = Some("ondemand".into());
         s
@@ -1268,7 +1275,7 @@ mod tests {
         assert_eq!(p.governor.as_deref(), Some("ondemand"));
         assert_eq!(
             (p.boost, p.undervolt, p.max_clock_mhz),
-            (Some(true), Some(0), Some(3700))
+            (Some(true), None, Some(3700))
         );
         // An edit made before the first status keeps the draft dirty and filled.
         let mut a = app();
@@ -1909,5 +1916,21 @@ mod tests {
         a.notice = Some(UNINSTALL_RUNNING.into());
         send(&mut a, Message::Tab(Tab::Status));
         assert_eq!(a.notice.as_deref(), Some(UNINSTALL_RUNNING));
+    }
+
+    #[test]
+    fn deleting_profile_cancels_pending_typed_value() {
+        let mut a = app();
+        send(&mut a, Message::New);
+        send(&mut a, Message::Select("custom-1".into()));
+        send(
+            &mut a,
+            Message::ValueText(ValueKey::Field(Field::PowerLimit), "99".into()),
+        );
+        send(&mut a, Message::Delete("custom-1".into()));
+        assert_eq!(a.selected, "balanced");
+        assert_eq!(a.value_edit, None);
+        send(&mut a, Message::SensorTick);
+        assert_eq!(balanced(&a).stapm_w, 15);
     }
 }

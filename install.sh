@@ -16,8 +16,11 @@ set -euo pipefail
 RELEASE_URL=https://github.com/isaiah76/ryzen-power-manager/releases/latest/download
 CONFIG=/etc/ryzen-power-manager/config.toml
 PREFIX=/usr/local
+SBIN_DIRS=${SBIN_DIRS:-/usr/sbin:/sbin}
 RYZENADJ_VERSION=0.19.0
 RYZENADJ_SHA256=d1998b6c2d1b564f5d43c786cbf764ca9a1d8bb213e2001f98f611ead3087c7e
+
+has_cmd() { PATH="$PATH:$SBIN_DIRS" command -v "$1" >/dev/null; }
 
 say() { printf '\033[1;32m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m==> %s\033[0m\n' "$*" >&2; }
@@ -88,7 +91,12 @@ ensure_ryzenadj_arch() {
   curl -fsSL --proto '=https' -o "$work/ryzenadj-aur.tar.gz" \
     https://aur.archlinux.org/cgit/aur.git/snapshot/ryzenadj.tar.gz
   tar -C "$work" -xzf "$work/ryzenadj-aur.tar.gz"
-  (cd "$work/ryzenadj" && makepkg -si --needed --noconfirm)
+  say "Review the ryzenadj AUR PKGBUILD before building:"
+  cat "$work/ryzenadj/PKGBUILD"
+  local answer=n
+  read -rp "Build and install this AUR package? [y/N] " answer || answer=n
+  [[ $answer == [yY]* ]] || die "Aborted ryzenadj AUR build. Install ryzenadj manually, then run this again."
+  (cd "$work/ryzenadj" && makepkg -si --needed)
 }
 
 ensure_ryzenadj() {
@@ -178,12 +186,16 @@ install_tarball() {
   sudo systemctl daemon-reload
 }
 
+grub_has_iomem() {
+  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*[[:space:]])?iomem=relaxed([[:space:]][^"]*)?"' "$1"
+}
+
 # Adds iomem=relaxed to GRUB_CMDLINE_LINUX_DEFAULT in a copy of
 # /etc/default/grub. Returns 1 if that line is missing or not double-quoted.
 add_iomem_param() {
   local file=$1
   grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="[^"]*"' "$file" || return 1
-  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*[[:space:]])?iomem=relaxed([[:space:]][^"]*)?"' "$file" && return 0
+  grub_has_iomem "$file" && return 0
   sed -i -E \
     -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT=")(")/\1iomem=relaxed\2/' \
     -e 't' \
@@ -193,12 +205,12 @@ add_iomem_param() {
 
 # Rewrites grub.cfg after /etc/default/grub changed, the way the distro does.
 regenerate_grub() {
-  if command -v update-grub >/dev/null; then
-    sudo update-grub
-  elif command -v grub2-mkconfig >/dev/null; then
-    sudo grub2-mkconfig -o /boot/grub2/grub.cfg
+  if has_cmd update-grub; then
+    PATH="$PATH:$SBIN_DIRS" sudo update-grub
+  elif has_cmd grub2-mkconfig; then
+    PATH="$PATH:$SBIN_DIRS" sudo grub2-mkconfig -o /boot/grub2/grub.cfg
   else
-    sudo grub-mkconfig -o /boot/grub/grub.cfg
+    PATH="$PATH:$SBIN_DIRS" sudo grub-mkconfig -o /boot/grub/grub.cfg
   fi
 }
 
@@ -218,12 +230,23 @@ smu_access_help() {
     warn "or disable Secure Boot to use iomem=relaxed."
     return
   fi
+  if [[ -f /etc/default/grub ]] && grub_has_iomem /etc/default/grub; then
+    say "iomem=relaxed is already in /etc/default/grub; reboot for it to take effect."
+    need_reboot=1
+    return
+  fi
+  if has_cmd grubby && PATH="$PATH:$SBIN_DIRS" sudo grubby --info=ALL 2>/dev/null |
+    grep -qE '^[[:space:]]*args=.*(^|[[:space:]"])iomem=relaxed([[:space:]"]|$)'; then
+    say "iomem=relaxed is already in your boot loader; reboot for it to take effect."
+    need_reboot=1
+    return
+  fi
   local manual="Add iomem=relaxed to your kernel command line, or install the ryzen_smu kernel module, then reboot."
   local grubby=
-  command -v grubby >/dev/null && grubby=1
+  has_cmd grubby && grubby=1
   local grub_tool=
-  command -v update-grub >/dev/null || command -v grub2-mkconfig >/dev/null ||
-    command -v grub-mkconfig >/dev/null && grub_tool=1
+  has_cmd update-grub || has_cmd grub2-mkconfig ||
+    has_cmd grub-mkconfig && grub_tool=1
   if [[ -z $grubby ]] && [[ ! -f /etc/default/grub || -z $grub_tool ]]; then
     warn "$manual"
     return
@@ -237,7 +260,7 @@ smu_access_help() {
     return
   fi
   if [[ -n $grubby ]]; then
-    sudo grubby --update-kernel=ALL --args=iomem=relaxed
+    PATH="$PATH:$SBIN_DIRS" sudo grubby --update-kernel=ALL --args=iomem=relaxed
     say "Added iomem=relaxed to every installed kernel."
     need_reboot=1
     return
@@ -350,8 +373,8 @@ main() {
   local ryzenadj info
   ryzenadj=$(command -v ryzenadj)
   info=$(sudo "$ryzenadj" --info 2>&1 || true)
-  if ! grep -qi 'STAPM LIMIT' <<<"$info" && [[ ! -d /sys/kernel/ryzen_smu_drv ]] && modinfo ryzen_smu >/dev/null 2>&1; then
-    sudo modprobe ryzen_smu 2>/dev/null || true
+  if ! grep -qi 'STAPM LIMIT' <<<"$info" && [[ ! -d /sys/kernel/ryzen_smu_drv ]] && PATH="$PATH:$SBIN_DIRS" modinfo ryzen_smu >/dev/null 2>&1; then
+    PATH="$PATH:$SBIN_DIRS" sudo modprobe ryzen_smu 2>/dev/null || true
     info=$(sudo "$ryzenadj" --info 2>&1 || true)
   fi
   if grep -qi 'STAPM LIMIT' <<<"$info"; then

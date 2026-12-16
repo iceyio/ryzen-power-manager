@@ -57,4 +57,27 @@ install_tarball "$tarball" "$work"
 grep -qx '# edited' "$CONFIG" || fail "reinstall replaced an edited config"
 [[ -f $CONFIG.new ]] || fail "reinstall did not write $CONFIG.new"
 
+# Verify tarball uninstall removes every installed binary, unit and config.
+mkdir -p "$work/stub-bin"
+cat <<'EOF' >"$work/stub-bin/systemctl"
+#!/bin/sh
+echo "stub: systemctl $*"
+EOF
+chmod +x "$work/stub-bin/systemctl"
+if ! command -v groupdel >/dev/null; then
+  cat <<'EOF' >"$work/stub-bin/groupdel"
+#!/bin/sh
+echo "stub: groupdel $*"
+EOF
+  chmod +x "$work/stub-bin/groupdel"
+fi
+PATH="$work/stub-bin:$PATH" /usr/local/bin/tdpctl uninstall --yes
+for p in /usr/local/bin/tdpd /usr/local/bin/tdpctl /usr/local/bin/tdp-tray \
+  /etc/systemd/system/tdpd.service /etc/sysusers.d/ryzen-power-manager.conf \
+  /etc/xdg/autostart/tdp-tray.desktop /etc/systemd/user/tdp-tray.service \
+  /usr/local/share/icons/hicolor/256x256/apps/ryzen-power-manager.png \
+  /etc/ryzen-power-manager; do
+  [[ ! -e $p ]] || fail "$p still exists after uninstall"
+done
+
 echo "PASS"

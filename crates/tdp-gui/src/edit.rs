@@ -221,7 +221,7 @@ pub struct Stock {
     pub energy_pref: Option<String>,
     pub governor: Option<String>,
     pub max_clock_mhz: Option<u32>,
-    /// `None`: unknown, taken as on.
+    /// `None` when boost is not offered.
     pub boost: Option<bool>,
 }
 
@@ -241,7 +241,7 @@ pub fn stock(status: &Status) -> Stock {
             offered(&caps.governors, "schedutil").or_else(|| offered(&caps.governors, "powersave"))
         }),
         max_clock_mhz: caps.clock_mhz.map(|(_, max)| max),
-        boost: status.stock_boost,
+        boost: caps.boost.then(|| status.stock_boost.unwrap_or(true)),
     }
 }
 
@@ -265,8 +265,9 @@ fn fill_profile(p: &mut Profile, s: &Stock) {
     if p.max_clock_mhz.is_none() {
         p.max_clock_mhz = s.max_clock_mhz;
     }
-    p.boost.get_or_insert(s.boost.unwrap_or(true));
-    p.undervolt.get_or_insert(0);
+    if p.boost.is_none() {
+        p.boost = s.boost;
+    }
 }
 
 /// `balance_performance` → "Balance performance".
@@ -347,7 +348,7 @@ pub fn changed_from_default(name: &str, p: &Profile, s: &Stock) -> bool {
         || differs(&p.energy_pref, &s.energy_pref)
         || differs(&p.governor, &s.governor)
         || (p.max_clock_mhz.is_some() && p.max_clock_mhz != s.max_clock_mhz)
-        || p.boost.is_some_and(|b| b != s.boost.unwrap_or(true))
+        || (p.boost.is_some() && p.boost != s.boost)
         || p.undervolt.is_some_and(|u| u != 0)
         || [Opt::GfxMin, Opt::GfxMax, Opt::SkinTemp, Opt::ApuPower]
             .iter()
@@ -562,7 +563,13 @@ mod tests {
         assert_eq!(s.power_mode.as_deref(), Some("balanced"));
         assert_eq!(s.energy_pref.as_deref(), Some("balance_performance"));
         assert_eq!(s.max_clock_mhz, Some(3700));
-        assert_eq!(s.boost, None);
+        assert_eq!(s.boost, Some(true));
+        let mut no_boost = caps_status(&["ondemand"], &[], Some("ondemand"));
+        no_boost.capabilities.cpu.boost = false;
+        assert_eq!(stock(&no_boost).boost, None);
+        let mut c = cfg();
+        fill_stock(&mut c, &stock(&no_boost));
+        assert_eq!(c.profiles["balanced"].boost, None);
         // A recorded governor the machine no longer offers is not used.
         let s = stock(&caps_status(&["schedutil"], &[], Some("ondemand")));
         assert_eq!(s.governor.as_deref(), Some("schedutil"));
@@ -620,7 +627,7 @@ mod tests {
         assert_eq!(b.energy_pref.as_deref(), Some("balance_performance"));
         assert_eq!(
             (b.boost, b.undervolt, b.max_clock_mhz),
-            (Some(true), Some(0), Some(3700))
+            (Some(true), None, Some(3700))
         );
         assert_eq!((b.gfx_min_mhz, b.skin_temp_c), (None, None));
         let before = c.clone();
@@ -679,7 +686,7 @@ mod tests {
         assert_eq!(p.power_mode, s.power_mode);
         assert_eq!(
             (p.boost, p.undervolt, p.max_clock_mhz),
-            (Some(true), Some(0), Some(3700))
+            (Some(true), None, Some(3700))
         );
         assert_eq!((p.gfx_max_mhz, p.skin_temp_c), (None, None));
         assert!(!changed_from_default("balanced", p, &s));

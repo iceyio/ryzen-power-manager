@@ -115,7 +115,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Detect { config } => return detect(config.as_deref(), &cli.socket, cli.json),
         Command::CheckConfig { path } => return check_config(&path, cli.json),
         Command::ApplyConfig => return apply_config(),
-        Command::Repair { yes } => return repair(yes, &cli.socket),
+        Command::Repair { yes } => return repair(yes),
         Command::Restart => return restart(),
         Command::Uninstall { yes } => return uninstall(yes),
     };
@@ -316,9 +316,17 @@ fn confirm(question: &str) -> anyhow::Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y"))
 }
 
-/// Through pkexec, tdp-gui has already asked.
-fn must_ask(yes: bool) -> bool {
-    !yes && std::env::var_os("PKEXEC_UID").is_none() && std::io::stdin().is_terminal()
+/// Consent for uninstall: `--yes`, or `y` typed at a terminal.
+/// Without a terminal, `--yes` is required (tdp-gui passes it after asking).
+fn uninstall_consent(
+    yes: bool,
+    tty: bool,
+    ask: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if tty { ask() } else { Ok(false) }
 }
 
 /// Whether repair offers the boot loader change: access is not set up, the
@@ -346,7 +354,9 @@ fn boot_fix_consent(
     if tty { ask() } else { Ok(false) }
 }
 
-fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
+/// Runs as root through pkexec, so `--socket` is ignored and only the fixed
+/// daemon socket path is used.
+fn repair(yes: bool) -> anyhow::Result<ExitCode> {
     if !is_root() {
         eprintln!("error: repair must run as root (through pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
@@ -356,7 +366,10 @@ fn repair(yes: bool, socket: &std::path::Path) -> anyhow::Result<ExitCode> {
     let user = admin::invoking_user();
     // Only offer the fix when a tool can apply it (the Repair row's rule).
     let access = tdp_core::access::detect(&paths.root);
-    let limits_ok = match ipc::call(socket, &Request::Status { info: false }) {
+    let limits_ok = match ipc::call(
+        std::path::Path::new(tdp_core::DEFAULT_SOCKET_PATH),
+        &Request::Status { info: false },
+    ) {
         Ok(Response::Status(s)) => s.limits_ok(),
         _ => None,
     };
@@ -398,7 +411,11 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
         eprintln!("error: uninstall must run as root (use sudo or pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
     }
-    if must_ask(yes) && !confirm("Uninstall ryzen-power-manager?")? {
+    let tty = std::io::stdin().is_terminal();
+    if !uninstall_consent(yes, tty, || confirm("Uninstall ryzen-power-manager?"))? {
+        if !yes && !tty {
+            eprintln!("error: pass --yes to uninstall without a terminal");
+        }
         return Ok(ExitCode::FAILURE);
     }
     admin::uninstall(
@@ -456,6 +473,16 @@ mod tests {
         assert!(boot_fix_consent(true, false, true, || Ok(true)).unwrap());
         assert!(!boot_fix_consent(true, false, true, || Ok(false)).unwrap());
         assert!(!boot_fix_consent(false, true, true, never).unwrap());
+    }
+
+    #[test]
+    fn uninstall_needs_yes_or_a_typed_y() {
+        let never = || -> anyhow::Result<bool> { panic!("must not ask") };
+        assert!(!uninstall_consent(false, false, never).unwrap());
+        assert!(uninstall_consent(true, false, never).unwrap());
+        assert!(uninstall_consent(true, true, never).unwrap());
+        assert!(uninstall_consent(false, true, || Ok(true)).unwrap());
+        assert!(!uninstall_consent(false, true, || Ok(false)).unwrap());
     }
 
     #[test]

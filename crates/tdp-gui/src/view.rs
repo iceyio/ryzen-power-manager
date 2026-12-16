@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::time::Instant;
-use tdp_core::access::PowerAccess;
 use tdp_core::config::{Config, Profile};
 use tdp_core::cpufreq::Setting;
 use tdp_core::envelope::Envelope;
@@ -761,15 +760,9 @@ fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Ele
 /// Shown at the right of the Power section when the limits are not applied
 /// for lack of access.
 pub fn access_label(s: &Status) -> Option<&'static str> {
-    if !s.limits_unavailable() {
-        return None;
-    }
-    match s.power_access? {
-        PowerAccess::Available => None,
-        PowerAccess::SecureBoot => Some("Blocked by Secure Boot"),
-        PowerAccess::RestartPending => Some("Restart to enable"),
-        PowerAccess::NotSetUp => Some("Run Repair to enable"),
-    }
+    s.limits_unavailable()
+        .then(|| s.power_access?.label())
+        .flatten()
 }
 
 /// The Status tab's failed-apply card; a failure for lack of access is

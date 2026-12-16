@@ -242,13 +242,16 @@ impl Daemon {
             "ac change"
         } else if low_changed {
             if low { "low battery" } else { "battery level" }
+        } else if let Some(r) = &pending {
+            if followup_due {
+                self.resume_followup_at = None;
+            }
+            r
         } else if followup_due {
             self.resume_followup_at = None;
             "resume follow-up"
         } else if retry_due {
             "retry"
-        } else if let Some(r) = &pending {
-            r
         } else if due {
             "periodic"
         } else {
@@ -620,6 +623,9 @@ impl Daemon {
     }
 
     fn info(&mut self, now: Instant) -> Result<Info, String> {
+        if self.power_access == Some(PowerAccess::SecureBoot) {
+            return Err("power table unavailable: blocked by Secure Boot".into());
+        }
         if self.backend_hung {
             return Err("ryzenadj timed out on its last run; live values are skipped until an apply succeeds".into());
         }
@@ -1468,11 +1474,20 @@ mod tests {
         *env.host.access.lock().unwrap() = PowerAccess::SecureBoot;
         let mut d = env.daemon().unwrap();
         d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
-        d.start(Instant::now(), Some(true), None, S0);
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        d.sample(t0 + Duration::from_secs(6), None, None, None);
         assert_eq!(env.mock.take_all().len(), 0);
         assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
-        let s = status(d.handle(Request::Status { info: false }, Instant::now()));
+        let s = status(d.handle(Request::Status { info: true }, t0 + Duration::from_secs(6)));
         assert_eq!(s.last_apply.unwrap().error, None);
+        assert!(
+            s.info_error
+                .as_deref()
+                .is_some_and(|e| e.contains("Secure Boot")),
+            "{:?}",
+            s.info_error
+        );
         assert_eq!(env.sys("sys/devices/system/cpu/cpufreq/boost"), "0");
     }
 
@@ -1625,5 +1640,44 @@ mod tests {
             Some("ondemand"),
             "kept across restarts"
         );
+    }
+
+    #[test]
+    fn deferred_profile_switch_runs_cpu_settings_even_when_followup_is_due() {
+        let env = Env::new("pending-over-followup");
+        let gov = "sys/devices/system/cpu/cpufreq/policy0/scaling_governor";
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("turbo").unwrap().governor = Some("performance".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+
+        // Resume schedules a follow-up 10 s later (at t0 + 12 s).
+        d.tick(
+            t0 + Duration::from_secs(2),
+            Some(true),
+            None,
+            Duration::from_secs(60),
+        );
+        env.mock.take();
+
+        // A profile switch 1 s later is deferred; when the tick at t0 + 12 s
+        // fires both pending_apply and resume_followup_at, the switch must win
+        // so CPU settings are applied and the follow-up is cleared.
+        d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            t0 + Duration::from_secs(3),
+        );
+        d.tick(
+            t0 + Duration::from_secs(12),
+            Some(true),
+            None,
+            Duration::from_secs(60),
+        );
+        assert_eq!(env.mock.take(), [TURBO]);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "manual");
+        assert_eq!(env.sys(gov), "performance");
+        assert_eq!(d.resume_followup_at, None);
     }
 }

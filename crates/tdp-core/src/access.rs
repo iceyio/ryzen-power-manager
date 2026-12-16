@@ -13,6 +13,18 @@ pub enum PowerAccess {
     NotSetUp,
 }
 
+impl PowerAccess {
+    /// Short user-facing label explaining why power limits are unavailable.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::SecureBoot => Some("Blocked by Secure Boot"),
+            Self::RestartPending => Some("Restart to enable"),
+            Self::NotSetUp => Some("Run Repair to enable"),
+        }
+    }
+}
+
 const GRUB_KEY: &str = "GRUB_CMDLINE_LINUX_DEFAULT=\"";
 const PARAM: &str = "iomem=relaxed";
 
@@ -38,6 +50,18 @@ pub fn classify(
     grub_default: &str,
     grubby_args: &str,
 ) -> PowerAccess {
+    classify_with(smu_driver, cmdline, lockdown, grub_default, || {
+        grubby_args.to_owned()
+    })
+}
+
+fn classify_with(
+    smu_driver: bool,
+    cmdline: &str,
+    lockdown: &str,
+    grub_default: &str,
+    grubby_args: impl FnOnce() -> String,
+) -> PowerAccess {
     if smu_driver || has_param(cmdline) {
         return PowerAccess::Available;
     }
@@ -45,11 +69,14 @@ pub fn classify(
         return PowerAccess::SecureBoot;
     }
     let in_grub = grub_default.lines().filter_map(grub_value).any(has_param);
-    let in_grubby = grubby_args
+    if in_grub {
+        return PowerAccess::RestartPending;
+    }
+    let in_grubby = grubby_args()
         .lines()
         .filter(|l| l.trim_start().starts_with("args="))
         .any(has_param);
-    if in_grub || in_grubby {
+    if in_grubby {
         PowerAccess::RestartPending
     } else {
         PowerAccess::NotSetUp
@@ -74,12 +101,12 @@ pub fn detect(root: &Path) -> PowerAccess {
 
 fn detect_with(root: &Path, grubby: impl FnOnce() -> String) -> PowerAccess {
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
-    classify(
+    classify_with(
         root.join("sys/kernel/ryzen_smu_drv").exists(),
         &read("proc/cmdline"),
         &read("sys/kernel/security/lockdown"),
         &read("etc/default/grub"),
-        &grubby(),
+        grubby,
     )
 }
 
@@ -227,5 +254,72 @@ mod tests {
         std::fs::create_dir_all(root.join("sys/kernel/ryzen_smu_drv")).unwrap();
         assert_eq!(detect_with(&root, String::new), PowerAccess::Available);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn detect_runs_grubby_only_when_needed() {
+        let root =
+            std::env::temp_dir().join(format!("tdp-core-access-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["etc/default", "proc", "sys/kernel/security"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let panic_grubby = || -> String { panic!("grubby must not run") };
+
+        // Decided by /etc/default/grub.
+        std::fs::write(
+            root.join("etc/default/grub"),
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_with(&root, panic_grubby),
+            PowerAccess::RestartPending
+        );
+
+        // Decided by lockdown.
+        std::fs::write(root.join("etc/default/grub"), GRUB).unwrap();
+        std::fs::write(
+            root.join("sys/kernel/security/lockdown"),
+            "none [integrity] confidentiality\n",
+        )
+        .unwrap();
+        assert_eq!(detect_with(&root, panic_grubby), PowerAccess::SecureBoot);
+
+        // Decided by proc/cmdline.
+        std::fs::write(root.join("proc/cmdline"), "quiet iomem=relaxed\n").unwrap();
+        assert_eq!(detect_with(&root, panic_grubby), PowerAccess::Available);
+
+        // Decided by ryzen_smu_drv.
+        std::fs::write(root.join("proc/cmdline"), "quiet\n").unwrap();
+        std::fs::write(
+            root.join("sys/kernel/security/lockdown"),
+            "[none] integrity confidentiality\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("sys/kernel/ryzen_smu_drv")).unwrap();
+        assert_eq!(detect_with(&root, panic_grubby), PowerAccess::Available);
+
+        // Only falls back to grubby when nothing else decided.
+        std::fs::remove_dir_all(root.join("sys/kernel/ryzen_smu_drv")).unwrap();
+        assert_eq!(
+            detect_with(&root, || "args=\"ro iomem=relaxed\"\n".into()),
+            PowerAccess::RestartPending
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn access_labels_match_variants() {
+        assert_eq!(PowerAccess::Available.label(), None);
+        assert_eq!(
+            PowerAccess::SecureBoot.label(),
+            Some("Blocked by Secure Boot")
+        );
+        assert_eq!(
+            PowerAccess::RestartPending.label(),
+            Some("Restart to enable")
+        );
+        assert_eq!(PowerAccess::NotSetUp.label(), Some("Run Repair to enable"));
     }
 }

@@ -20,14 +20,23 @@ pub struct Prefs {
     pub theme: ThemePref,
 }
 
+/// `$XDG_CONFIG_HOME`, falling back to `$HOME/.config`. Empty env vars count
+/// as unset.
+pub fn xdg_config_dir(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    match xdg_config_home.filter(|x| !x.is_empty()) {
+        Some(x) => Some(PathBuf::from(x)),
+        None => Some(Path::new(home.filter(|h| !h.is_empty())?).join(".config")),
+    }
+}
+
 /// `$XDG_CONFIG_HOME/ryzen-power-manager/gui.toml`, falling back to
 /// `$HOME/.config/...`. An empty `XDG_CONFIG_HOME` counts as unset.
 pub fn prefs_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let base = match xdg_config_home.filter(|x| !x.is_empty()) {
-        Some(x) => PathBuf::from(x),
-        None => Path::new(home.filter(|h| !h.is_empty())?).join(".config"),
-    };
-    Some(base.join("ryzen-power-manager").join("gui.toml"))
+    Some(
+        xdg_config_dir(xdg_config_home, home)?
+            .join("ryzen-power-manager")
+            .join("gui.toml"),
+    )
 }
 
 /// Missing or unreadable preferences fall back to the defaults.

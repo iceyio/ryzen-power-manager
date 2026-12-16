@@ -10,7 +10,7 @@ use ksni::blocking::TrayMethods;
 use ksni::menu::{Disposition, RadioGroup, RadioItem, StandardItem};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tdp_core::ipc::{self, ProfileSummary, Request, Response, Status};
 use tdp_core::mode::Mode;
@@ -83,37 +83,41 @@ struct TdpTray {
     error_at: Option<Instant>,
     /// Incremented on every menu action so an in-flight poll cannot overwrite it.
     action_seq: Arc<AtomicU64>,
+    /// True while `error` is set, so the poll loop knows when an error needs expiring.
+    has_error: Arc<AtomicBool>,
     /// tdp-gui next to this binary, when installed.
     gui: Option<PathBuf>,
 }
 
 impl TdpTray {
+    fn set_error(&mut self, msg: Option<String>) {
+        self.error_at = msg.as_ref().map(|_| Instant::now());
+        self.has_error.store(msg.is_some(), Ordering::Release);
+        self.error = msg;
+    }
+
     /// Sends a request from a menu action, then refreshes the view.
     fn send(&mut self, req: &Request) {
         match ipc::call(&self.socket, req) {
             Ok(Response::Status(status)) => {
-                self.error = None;
-                self.error_at = None;
+                self.set_error(None);
                 self.view = View::fetch_profiles(&self.socket, status);
             }
             Ok(Response::Error { message }) => {
                 log::warn!("{req:?} failed: {message}");
-                self.error = Some(message);
-                self.error_at = Some(Instant::now());
+                self.set_error(Some(message));
                 self.view = View::fetch(&self.socket);
             }
             Ok(_) => {
                 let message = "unexpected reply from daemon".to_string();
                 log::warn!("{req:?} failed: {message}");
-                self.error = Some(message);
-                self.error_at = Some(Instant::now());
+                self.set_error(Some(message));
                 self.view = View::fetch(&self.socket);
             }
             Err(e) => {
                 let message = e.to_string();
                 log::warn!("{req:?} failed: {message}");
-                self.error = Some(message.clone());
-                self.error_at = Some(Instant::now());
+                self.set_error(Some(message.clone()));
                 self.view = View::Unavailable(message);
             }
         }
@@ -124,8 +128,7 @@ impl TdpTray {
     fn refresh(&mut self) {
         self.view = View::fetch(&self.socket);
         if matches!(self.view, View::Running { .. }) {
-            self.error = None;
-            self.error_at = None;
+            self.set_error(None);
         }
         self.action_seq.fetch_add(1, Ordering::AcqRel);
     }
@@ -139,8 +142,7 @@ impl TdpTray {
             .error_at
             .is_some_and(|at| now.duration_since(at) >= ERROR_TTL)
         {
-            self.error = None;
-            self.error_at = None;
+            self.set_error(None);
         }
     }
 
@@ -477,8 +479,7 @@ impl TdpTray {
                         Err(e) => {
                             let message = format!("cannot start {}: {e}", gui.display());
                             log::warn!("{message}");
-                            this.error = Some(message);
-                            this.error_at = Some(Instant::now());
+                            this.set_error(Some(message));
                         }
                     }
                 }),
@@ -502,6 +503,16 @@ fn quit() -> MenuItem<TdpTray> {
     .into()
 }
 
+fn should_push_poll(
+    seq: u64,
+    last_seq: u64,
+    view: &View,
+    last_view: &View,
+    has_error: bool,
+) -> bool {
+    seq != last_seq || view != last_view || has_error
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
@@ -521,12 +532,17 @@ fn main() {
         None
     };
     let action_seq = Arc::new(AtomicU64::new(0));
+    let has_error = Arc::new(AtomicBool::new(false));
+    let initial_view = View::fetch(&args.socket);
+    let mut last_view = initial_view.clone();
+    let mut last_seq = 0;
     let tray = TdpTray {
-        view: View::fetch(&args.socket),
+        view: initial_view,
         socket: args.socket.clone(),
         error: None,
         error_at: None,
         action_seq: Arc::clone(&action_seq),
+        has_error: Arc::clone(&has_error),
         gui: std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.join("tdp-gui")))
@@ -548,10 +564,22 @@ fn main() {
         if action_seq.load(Ordering::Acquire) != seq {
             continue;
         }
+        if !should_push_poll(
+            seq,
+            last_seq,
+            &view,
+            &last_view,
+            has_error.load(Ordering::Acquire),
+        ) {
+            continue;
+        }
+        let next_view = view.clone();
         let updated = handle.update(|t| t.apply_poll(seq, view, Instant::now()));
         if updated.is_none() {
             break;
         }
+        last_seq = seq;
+        last_view = next_view;
     }
 }
 
@@ -632,6 +660,18 @@ mod tests {
             .collect()
     }
 
+    fn tray_with(view: View) -> TdpTray {
+        TdpTray {
+            socket: PathBuf::new(),
+            view,
+            error: None,
+            error_at: None,
+            action_seq: Arc::new(AtomicU64::new(0)),
+            has_error: Arc::new(AtomicBool::new(false)),
+            gui: None,
+        }
+    }
+
     #[test]
     fn settings_item_only_when_gui_installed() {
         let running = View::Running {
@@ -639,14 +679,7 @@ mod tests {
             profiles: sample_profiles(),
         };
         for view in [running, View::Unavailable("down".into())] {
-            let mut tray = TdpTray {
-                socket: PathBuf::new(),
-                view,
-                error: None,
-                error_at: None,
-                action_seq: Arc::new(AtomicU64::new(0)),
-                gui: None,
-            };
+            let mut tray = tray_with(view);
             assert!(!labels(&tray).contains(&"Settings".to_string()));
             tray.gui = Some("/usr/bin/tdp-gui".into());
             let l = labels(&tray);
@@ -735,6 +768,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            has_error: Arc::new(AtomicBool::new(false)),
             gui: None,
         };
 
@@ -789,17 +823,10 @@ mod tests {
             at_unix: 100,
             ..Default::default()
         });
-        let mut tray = TdpTray {
-            socket: PathBuf::new(),
-            view: View::Running {
-                status: Box::new(st),
-                profiles: sample_profiles(),
-            },
-            error: None,
-            error_at: None,
-            action_seq: Arc::new(AtomicU64::new(0)),
-            gui: None,
-        };
+        let mut tray = tray_with(View::Running {
+            status: Box::new(st),
+            profiles: sample_profiles(),
+        });
 
         const { assert!(<TdpTray as ksni::Tray>::MENU_ON_ACTIVATE) };
         assert_eq!(ksni::Tray::icon_name(&tray), "");
@@ -846,17 +873,10 @@ mod tests {
         // In Manual mode: profile radios are enabled and Auto radio is unselected (selected == 1).
         let mut manual = sample_status();
         manual.mode = Mode::Manual;
-        let manual_tray = TdpTray {
-            socket: PathBuf::new(),
-            view: View::Running {
-                status: Box::new(manual),
-                profiles: sample_profiles(),
-            },
-            error: None,
-            error_at: None,
-            action_seq: Arc::new(AtomicU64::new(0)),
-            gui: None,
-        };
+        let manual_tray = tray_with(View::Running {
+            status: Box::new(manual),
+            profiles: sample_profiles(),
+        });
         let manual_groups: Vec<_> = ksni::Tray::menu(&manual_tray)
             .into_iter()
             .filter_map(|item| match item {
@@ -918,6 +938,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
+            has_error: Arc::new(AtomicBool::new(false)),
             gui: None,
         };
 
@@ -961,14 +982,9 @@ mod tests {
 
     #[test]
     fn unavailable_menu_shows_warning_and_retry() {
-        let tray = TdpTray {
-            socket: PathBuf::new(),
-            view: View::Unavailable("daemon not running\n(check systemd)".into()),
-            error: None,
-            error_at: None,
-            action_seq: Arc::new(AtomicU64::new(0)),
-            gui: None,
-        };
+        let tray = tray_with(View::Unavailable(
+            "daemon not running\n(check systemd)".into(),
+        ));
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
 
         let std_items: Vec<_> = ksni::Tray::menu(&tray)
@@ -989,17 +1005,11 @@ mod tests {
 
     #[test]
     fn rejected_request_keeps_running_view_and_shows_error() {
-        let tray = TdpTray {
-            socket: PathBuf::new(),
-            view: View::Running {
-                status: Box::new(sample_status()),
-                profiles: vec![],
-            },
-            error: Some("unknown profile 'eco'".into()),
-            error_at: None,
-            action_seq: Arc::new(AtomicU64::new(0)),
-            gui: None,
-        };
+        let mut tray = tray_with(View::Running {
+            status: Box::new(sample_status()),
+            profiles: vec![],
+        });
+        tray.set_error(Some("unknown profile 'eco'".into()));
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
         let labels = labels(&tray);
         assert!(
@@ -1029,6 +1039,7 @@ mod tests {
             error: None,
             error_at: None,
             action_seq: Arc::clone(&action_seq),
+            has_error: Arc::new(AtomicBool::new(false)),
             gui: None,
         };
         let silent_view = View::Running {
@@ -1055,15 +1066,18 @@ mod tests {
             error: Some("boom".into()),
             error_at: Some(t0),
             action_seq: Arc::new(AtomicU64::new(0)),
+            has_error: Arc::new(AtomicBool::new(true)),
             gui: None,
         };
         let view = tray.view.clone();
         tray.apply_poll(0, view.clone(), t0 + Duration::from_secs(5));
         assert_eq!(tray.error.as_deref(), Some("boom"));
+        assert!(tray.has_error.load(Ordering::Acquire));
 
         tray.apply_poll(0, view, t0 + ERROR_TTL);
         assert_eq!(tray.error, None);
         assert_eq!(tray.error_at, None);
+        assert!(!tray.has_error.load(Ordering::Acquire));
     }
 
     #[test]
@@ -1116,6 +1130,7 @@ mod tests {
             error: Some("old error".into()),
             error_at: Some(Instant::now()),
             action_seq: Arc::new(AtomicU64::new(0)),
+            has_error: Arc::new(AtomicBool::new(true)),
             gui: None,
         };
 
@@ -1136,8 +1151,27 @@ mod tests {
         );
         assert_eq!(tray.error, None);
         assert_eq!(tray.error_at, None);
+        assert!(!tray.has_error.load(Ordering::Acquire));
         assert_eq!(tray.action_seq.load(Ordering::Acquire), 1);
         assert_eq!(tray.view.summary(), "turbo (manual, battery)");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn poll_update_skipped_when_unchanged() {
+        let a = View::Running {
+            status: Box::new(sample_status()),
+            profiles: sample_profiles(),
+        };
+        let mut changed_status = sample_status();
+        changed_status.active_profile = "turbo".into();
+        let b = View::Running {
+            status: Box::new(changed_status),
+            profiles: sample_profiles(),
+        };
+        assert!(!should_push_poll(0, 0, &a, &a, false));
+        assert!(should_push_poll(0, 0, &b, &a, false));
+        assert!(should_push_poll(1, 0, &a, &a, false));
+        assert!(should_push_poll(0, 0, &a, &a, true));
     }
 }

@@ -21,9 +21,10 @@ trap cleanup EXIT
 export FAKE_RYZENADJ_LOG=$work/ryzenadj.log
 touch "$FAKE_RYZENADJ_LOG"
 sock=$work/tdpd.sock
-mkdir -p "$work/power/AC"
+mkdir -p "$work/power/AC" "$work/root/proc"
 echo Mains >"$work/power/AC/type"
 echo 1 >"$work/power/AC/online"
+echo "quiet iomem=relaxed" >"$work/root/proc/cmdline"
 # CI machines are not mobile Ryzens, so force the U-class envelope.
 sed 's/^force = false/force = true/' "$root/packaging/config.toml" >"$work/config.toml"
 
@@ -50,7 +51,7 @@ wait_last() {
 start_daemon() {
   "$bin/tdpd" --foreground --config "$work/config.toml" --socket "$sock" \
     --state-dir "$work/state" --ryzenadj "$root/tests/fake-ryzenadj" \
-    --power-supply-dir "$work/power" 2>>"$work/tdpd.log" &
+    --power-supply-dir "$work/power" --sys-root "$work/root" 2>>"$work/tdpd.log" &
   pid=$!
   for _ in $(seq 50); do
     [[ -S $sock ]] && return 0
@@ -114,8 +115,14 @@ cp "$work/config.toml" "$work/good.toml"
 cp "$work/bad.toml" "$work/config.toml"
 ctl reload 2>/dev/null && fail "bad reload accepted"
 cp "$work/good.toml" "$work/config.toml"
+calls=$(wc -l <"$FAKE_RYZENADJ_LOG")
 ctl reload >/dev/null
 ctl reapply >/dev/null
+for _ in $(seq 50); do
+  (($(wc -l <"$FAKE_RYZENADJ_LOG") > calls)) && break
+  sleep 0.1
+done
+(($(wc -l <"$FAKE_RYZENADJ_LOG") > calls)) || fail "reload/reapply did not apply"
 wait_last "$BALANCED"
 
 echo "== a failed apply makes tdpctl exit non-zero"

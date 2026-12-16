@@ -72,15 +72,6 @@ fn locked_text(locks: &std::collections::BTreeMap<Setting, String>) -> String {
         .join("; ")
 }
 
-fn access_label(a: PowerAccess) -> Option<&'static str> {
-    match a {
-        PowerAccess::Available => None,
-        PowerAccess::SecureBoot => Some("Blocked by Secure Boot"),
-        PowerAccess::RestartPending => Some("Restart to enable"),
-        PowerAccess::NotSetUp => Some("Run Repair to enable"),
-    }
-}
-
 /// `profile` is the active profile from the config, for the settings lines.
 pub fn status(s: &Status, with_info: bool, now: u64, profile: Option<&Profile>) -> String {
     let mut o = String::new();
@@ -128,7 +119,7 @@ pub fn status(s: &Status, with_info: bool, now: u64, profile: Option<&Profile>) 
         let _ = writeln!(o, "Locked:    {}", locked_text(&s.locks));
     }
     let why = s.power_access.filter(|_| s.limits_unavailable());
-    if let Some(why) = why.and_then(access_label) {
+    if let Some(why) = why.and_then(PowerAccess::label) {
         let _ = writeln!(o, "Power limits: unavailable ({why})");
     }
     if s.apply_pending {

@@ -20,18 +20,19 @@ const TICK: Duration = Duration::from_secs(2);
 
 /// The real machine, rooted at `/`.
 struct SystemHost {
+    root: PathBuf,
     dgpu: bool,
 }
 
 impl Host for SystemHost {
     fn root(&self) -> &std::path::Path {
-        std::path::Path::new("/")
+        &self.root
     }
     fn active_units(&mut self, units: &[&str]) -> Vec<String> {
         locks::active_units(units)
     }
     fn power_access(&mut self) -> PowerAccess {
-        access::detect(std::path::Path::new("/"))
+        access::detect(&self.root)
     }
     fn dgpu(&self) -> bool {
         self.dgpu
@@ -62,6 +63,9 @@ struct Args {
     /// Power supply directory to watch (for testing).
     #[arg(long, hide = true, default_value = power::SYSFS_POWER_SUPPLY)]
     power_supply_dir: PathBuf,
+    /// System root for sysfs/procfs reads (for testing).
+    #[arg(long, hide = true, default_value = "/")]
+    sys_root: PathBuf,
 }
 
 fn main() {
@@ -95,7 +99,8 @@ fn run(args: Args) -> anyhow::Result<()> {
         cpu,
         backend,
         Box::new(SystemHost {
-            dgpu: cpu::amd_gpu_count(std::path::Path::new("/")) >= 2,
+            dgpu: cpu::amd_gpu_count(&args.sys_root) >= 2,
+            root: args.sys_root,
         }),
         args.dry_run,
     )?;

@@ -74,13 +74,38 @@ fn policies(root: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-fn khz_to_mhz(path: &Path) -> Option<u32> {
-    Some(read(path)?.parse::<u32>().ok()? / 1000)
+fn read_u32(path: &Path) -> Option<u32> {
+    read(path)?.parse().ok()
+}
+
+fn max_available_khz(policy_dir: &Path) -> Option<u32> {
+    words(&policy_dir.join("scaling_available_frequencies"))
+        .into_iter()
+        .filter_map(|w| w.parse::<u32>().ok())
+        .max()
+}
+
+/// Highest writable `scaling_max_freq` (kHz): on `acpi-cpufreq`, `cpuinfo_max_freq`
+/// includes boost clocks while `scaling_available_frequencies` caps what may be written.
+fn max_writable_khz(policy_dir: &Path) -> Option<u32> {
+    match (
+        read_u32(&policy_dir.join("cpuinfo_max_freq")),
+        max_available_khz(policy_dir),
+    ) {
+        (Some(c), Some(a)) => Some(c.min(a)),
+        (c, a) => c.or(a),
+    }
 }
 
 /// What `policy0` and the platform profile offer.
 pub fn read_caps(root: &Path) -> CpuCaps {
     let p0 = root.join(CPUFREQ).join("policy0");
+    let min_mhz = read_u32(&p0.join("cpuinfo_min_freq")).map(|k| k / 1000);
+    // amd-pstate lowers cpuinfo_max_freq while boost is off; its own file
+    // keeps the boost clock.
+    let max_mhz = read_u32(&p0.join("amd_pstate_max_freq"))
+        .or_else(|| max_writable_khz(&p0))
+        .map(|k| k / 1000);
     CpuCaps {
         driver: read(&p0.join("scaling_driver")),
         power_modes: words(
@@ -91,12 +116,7 @@ pub fn read_caps(root: &Path) -> CpuCaps {
         energy_prefs: words(&p0.join("energy_performance_available_preferences")),
         governors: words(&p0.join("scaling_available_governors")),
         boost: root.join(CPUFREQ).join("boost").exists() || p0.join("boost").exists(),
-        // amd-pstate lowers cpuinfo_max_freq while boost is off; its own file
-        // keeps the boost clock.
-        clock_mhz: khz_to_mhz(&p0.join("cpuinfo_min_freq")).zip(
-            khz_to_mhz(&p0.join("amd_pstate_max_freq"))
-                .or_else(|| khz_to_mhz(&p0.join("cpuinfo_max_freq"))),
-        ),
+        clock_mhz: min_mhz.zip(max_mhz),
     }
 }
 
@@ -127,22 +147,33 @@ pub fn current_boost(root: &Path) -> Option<bool> {
     read(&file).map(|v| v != "0")
 }
 
+fn write_one(
+    name: &str,
+    path: &Path,
+    value: &str,
+    dry_run: bool,
+    failed: &mut bool,
+    out: &mut CpuApply,
+) {
+    if read(path).as_deref() == Some(value) {
+        return;
+    }
+    if dry_run {
+        log::info!("dry run: write {value} to {}", path.display());
+    } else if let Err(e) = std::fs::write(path, value) {
+        if !*failed {
+            out.errors.push(format!("{name}: {}: {e}", path.display()));
+            *failed = true;
+        }
+    }
+}
+
 /// Writes `value` to each of `paths` whose content differs. Only the first
 /// failure is reported, so a bad write on 16 policies is one line.
 fn write_all(name: &str, paths: &[PathBuf], value: &str, dry_run: bool, out: &mut CpuApply) {
     let mut failed = false;
     for path in paths {
-        if read(path).as_deref() == Some(value) {
-            continue;
-        }
-        if dry_run {
-            log::info!("dry run: write {value} to {}", path.display());
-        } else if let Err(e) = std::fs::write(path, value) {
-            if !failed {
-                out.errors.push(format!("{name}: {}: {e}", path.display()));
-                failed = true;
-            }
-        }
+        write_one(name, path, value, dry_run, &mut failed, out);
     }
 }
 
@@ -229,21 +260,22 @@ pub fn apply(root: &Path, p: &Profile, locked: &BTreeSet<Setting>, dry_run: bool
     }
 
     if let Some(mhz) = p.max_clock_mhz.filter(|_| wanted(Setting::MaxClock)) {
+        let mut failed = false;
         for dir in &pols {
             let file = dir.join("scaling_max_freq");
             if !file.exists() {
                 continue;
             }
-            let bound = |f: &str| read(&dir.join(f)).and_then(|s| s.parse::<u32>().ok());
             // Without cpuinfo_min_freq only the upper bound applies.
-            let hi = bound("cpuinfo_max_freq").unwrap_or(u32::MAX);
-            let lo = bound("cpuinfo_min_freq").unwrap_or(0).min(hi);
+            let hi = max_writable_khz(dir).unwrap_or(u32::MAX);
+            let lo = read_u32(&dir.join("cpuinfo_min_freq")).unwrap_or(0).min(hi);
             let khz = mhz.saturating_mul(1000).clamp(lo, hi);
-            write_all(
+            write_one(
                 "Max CPU clock",
-                &[file],
+                &file,
                 &khz.to_string(),
                 dry_run,
+                &mut failed,
                 &mut out,
             );
         }
@@ -649,6 +681,101 @@ mod tests {
             "4000000"
         );
         assert_eq!(read(&root, "sys/devices/system/cpu/cpufreq/boost"), "1");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn max_clock_write_error_reported_once_across_policies() {
+        // Root ignores file mode bits, so read-only sysfs writes cannot fail there.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tree("maxclk-err", &[], &[]);
+        for n in 0..2 {
+            fs::set_permissions(
+                root.join(format!("{POLICY}{n}/scaling_max_freq")),
+                fs::Permissions::from_mode(0o444),
+            )
+            .unwrap();
+        }
+        let p = Profile {
+            max_clock_mhz: Some(2500),
+            ..profile()
+        };
+        let out = apply(&root, &p, &BTreeSet::new(), false);
+        assert_eq!(out.errors.len(), 1, "{:?}", out.errors);
+        assert!(
+            out.errors[0].starts_with("Max CPU clock:"),
+            "{:?}",
+            out.errors
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scaling_available_frequencies_caps_acpi_cpufreq_clock() {
+        let root = tree(
+            "acpi-cpufreq",
+            &[
+                (&format!("{POLICY}0/scaling_driver"), "acpi-cpufreq\n"),
+                (&format!("{POLICY}0/cpuinfo_min_freq"), "1400000\n"),
+                (&format!("{POLICY}0/cpuinfo_max_freq"), "3700000\n"),
+                (
+                    &format!("{POLICY}0/scaling_available_frequencies"),
+                    "2100000 1700000 1400000\n",
+                ),
+                (&format!("{POLICY}0/scaling_max_freq"), "2100000\n"),
+                (&format!("{POLICY}1/scaling_driver"), "acpi-cpufreq\n"),
+                (&format!("{POLICY}1/cpuinfo_min_freq"), "1400000\n"),
+                (&format!("{POLICY}1/cpuinfo_max_freq"), "3700000\n"),
+                (
+                    &format!("{POLICY}1/scaling_available_frequencies"),
+                    "2100000 1700000 1400000\n",
+                ),
+                (&format!("{POLICY}1/scaling_max_freq"), "2100000\n"),
+            ],
+            &[],
+        );
+        assert_eq!(read_caps(&root).clock_mhz, Some((1400, 2100)));
+
+        // Already at 2100000: requesting 3700 MHz clamps to 2100000 and skips writing.
+        for n in 0..2 {
+            fs::set_permissions(
+                root.join(format!("{POLICY}{n}/scaling_max_freq")),
+                fs::Permissions::from_mode(0o444),
+            )
+            .unwrap();
+        }
+        let p = Profile {
+            max_clock_mhz: Some(3700),
+            ..profile()
+        };
+        assert_eq!(
+            apply(&root, &p, &BTreeSet::new(), false),
+            CpuApply::default()
+        );
+
+        // Requesting 1700 MHz writes 1700000 when writable.
+        for n in 0..2 {
+            fs::set_permissions(
+                root.join(format!("{POLICY}{n}/scaling_max_freq")),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
+        let p = Profile {
+            max_clock_mhz: Some(1700),
+            ..profile()
+        };
+        apply(&root, &p, &BTreeSet::new(), false);
+        assert_eq!(
+            read(&root, &format!("{POLICY}0/scaling_max_freq")),
+            "1700000"
+        );
+        assert_eq!(
+            read(&root, &format!("{POLICY}1/scaling_max_freq")),
+            "1700000"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

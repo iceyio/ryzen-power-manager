@@ -37,4 +37,41 @@ check flag-in-comment 'GRUB_CMDLINE_LINUX_DEFAULT="quiet" # iomem=relaxed' 'GRUB
 check trailing-space 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"  ' 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed"  '
 check empty-comment 'GRUB_CMDLINE_LINUX_DEFAULT="" # empty' 'GRUB_CMDLINE_LINUX_DEFAULT="iomem=relaxed" # empty'
 check unclosed 'GRUB_CMDLINE_LINUX_DEFAULT="quiet' refused
+
+# SBIN_DIRS tools are found even when PATH lacks /usr/sbin and /sbin (Debian).
+mkdir -p "$work/sbin"
+cat <<'EOF' >"$work/sbin/update-grub"
+#!/usr/bin/env bash
+echo "ran:$0" >"$RAN_FILE"
+EOF
+chmod +x "$work/sbin/update-grub"
+(
+  sudo() { "$@"; }
+  PATH=/bin:/usr/bin
+  SBIN_DIRS=$work/sbin
+  RAN_FILE=$work/ran
+  export RAN_FILE
+  has_cmd update-grub || {
+    echo "FAIL has_cmd missed update-grub in SBIN_DIRS" >&2
+    exit 1
+  }
+  regenerate_grub
+)
+grep -qx "ran:$work/sbin/update-grub" "$work/ran" || {
+  echo "FAIL regenerate_grub did not run SBIN_DIRS update-grub" >&2
+  exit 1
+}
+
+# grub_has_iomem ignores comments and lookalikes.
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxed"\n' >"$work/grub-on"
+printf '# GRUB_CMDLINE_LINUX_DEFAULT="iomem=relaxed"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet iomem=relaxedx"\n' >"$work/grub-off"
+grub_has_iomem "$work/grub-on" || {
+  echo "FAIL grub_has_iomem missed active flag" >&2
+  exit 1
+}
+if grub_has_iomem "$work/grub-off"; then
+  echo "FAIL grub_has_iomem matched comment or lookalike" >&2
+  exit 1
+fi
+
 echo "PASS"

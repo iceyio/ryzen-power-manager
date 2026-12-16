@@ -22,8 +22,14 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&mut self, prog: &str, args: &[&str]) -> std::io::Result<(bool, String)> {
-        // Force English output so `step()`'s tolerate strings match on any locale.
-        let out = Command::new(prog).args(args).env("LC_ALL", "C").output()?;
+        // Force English output so `step()`'s tolerate strings match on any locale,
+        // and include sbin dirs so pkexec/sudo callers find GRUB tools.
+        let path = health::with_system_dirs(&std::env::var("PATH").unwrap_or_default());
+        let out = Command::new(prog)
+            .args(args)
+            .env("LC_ALL", "C")
+            .env("PATH", path)
+            .output()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Ok((out.status.success(), text.trim().to_owned()))
@@ -1150,5 +1156,14 @@ mod tests {
                 "install.sh installs {dest}, which uninstall does not remove"
             );
         }
+    }
+
+    #[test]
+    fn system_runner_includes_sbin_in_path() {
+        let (ok, out) = SystemRunner
+            .run("sh", &["-c", "printf %s \"$PATH\""])
+            .unwrap();
+        assert!(ok);
+        assert!(out.contains(":/usr/sbin:/sbin"), "{out}");
     }
 }
