@@ -5,6 +5,7 @@ use crate::apply::write_atomic;
 use anyhow::{Context, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tdp_core::access::{self, PowerAccess};
 use tdp_core::config::{Config, DEFAULT_CONFIG_TOML, render};
 use tdp_core::cpu::CpuClass;
 use tdp_core::health::{TDP_GROUP, config_ok, cpu_supported, group_members, user_name};
@@ -32,11 +33,26 @@ impl Runner for SystemRunner {
 /// The file system root, so tests can use a temp dir instead of `/`.
 pub struct Paths {
     pub root: PathBuf,
+    /// Where to look for programs, as in `$PATH`. Tests point it at a temp dir.
+    pub path: String,
 }
 
 impl Paths {
     pub fn system() -> Self {
-        Self { root: "/".into() }
+        // pkexec and sudo give a short PATH; GRUB's tools may live in sbin.
+        let path = std::env::var("PATH").unwrap_or_default();
+        Self {
+            root: "/".into(),
+            path: format!("{path}:/usr/sbin:/sbin"),
+        }
+    }
+
+    /// Whether `name` is a file in one of the `path` directories.
+    fn has_program(&self, name: &str) -> bool {
+        self.path
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .any(|d| Path::new(d).join(name).is_file())
     }
 
     /// Joins an absolute path onto the root.
@@ -107,6 +123,7 @@ pub fn repair(
     p: &Paths,
     user: Result<&str, &str>,
     class: CpuClass,
+    kernel_param: bool,
     r: &mut dyn Runner,
 ) -> anyhow::Result<Vec<String>> {
     let mut done = Vec::new();
@@ -164,7 +181,61 @@ pub fn repair(
             }
         }
     }
+    if kernel_param && access::detect(&p.root) == PowerAccess::NotSetUp {
+        done.push(enable_power_access(p, r)?);
+    }
     Ok(done)
+}
+
+/// What to do by hand when no boot loader tool is available.
+const MANUAL: &str = "Add iomem=relaxed to your boot loader, then restart";
+
+/// Adds `iomem=relaxed` to the boot loader so ryzenadj can reach the power
+/// limits after a restart. Returns the line to show.
+pub fn enable_power_access(p: &Paths, r: &mut dyn Runner) -> anyhow::Result<String> {
+    const DONE: &str = "added iomem=relaxed to the boot loader; restart to enable power limits";
+    if p.has_program("grubby") {
+        must(
+            r,
+            &[],
+            "grubby",
+            &["--update-kernel=ALL", "--args=iomem=relaxed"],
+        )?;
+        return Ok(DONE.into());
+    }
+    let grub = p.at("/etc/default/grub");
+    let regenerate: Option<(&str, &[&str])> = [
+        ("update-grub", &[][..]),
+        ("grub2-mkconfig", &["-o", "/boot/grub2/grub.cfg"][..]),
+        ("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"][..]),
+    ]
+    .into_iter()
+    .find(|(tool, _)| p.has_program(tool));
+    let Some((tool, args)) = regenerate.filter(|_| grub.is_file()) else {
+        bail!("{MANUAL}");
+    };
+
+    // An unreadable file is an error, never an empty one: writing from empty
+    // text would wipe the user's GRUB settings.
+    let old = std::fs::read_to_string(&grub)
+        .with_context(|| format!("cannot read {}; {MANUAL}", grub.display()))?;
+    let new = match access::add_iomem_param(&old) {
+        Ok(new) => new,
+        Err(why) => bail!("{why}; {MANUAL}"),
+    };
+    if new == old {
+        return Ok("iomem=relaxed is already set; restart to enable power limits".into());
+    }
+    let mut backup = grub.as_os_str().to_owned();
+    backup.push(".before-iomem");
+    let backup = PathBuf::from(backup);
+    if !backup.exists() {
+        std::fs::copy(&grub, &backup).with_context(|| format!("cannot copy {}", grub.display()))?;
+    }
+    write_atomic(&grub, &new).with_context(|| format!("cannot write {}", grub.display()))?;
+    let done = [format!("added iomem=relaxed to {}", grub.display())];
+    must(r, &done, tool, args)?;
+    Ok(DONE.into())
 }
 
 /// Every file `install.sh` puts down for a tarball install. tdpctl and the
@@ -299,7 +370,10 @@ mod tests {
     fn root(name: &str, config: Option<&str>, group: &str) -> Paths {
         let root = std::env::temp_dir().join(format!("tdpctl-admin-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let p = Paths { root };
+        let p = Paths {
+            root,
+            path: String::new(),
+        };
         std::fs::create_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
         if let Some(c) = config {
             std::fs::write(p.at(tdp_core::DEFAULT_CONFIG_PATH), c).unwrap();
@@ -326,7 +400,7 @@ mod tests {
             inactive: true,
             ..Default::default()
         };
-        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap();
         assert!(r.calls.contains(&"systemctl restart tdpd.service".into()));
         assert!(r.calls.contains(&"gpasswd -a isaiah tdp".into()));
         assert!(!r.calls.iter().any(|c| c.contains("enable tdpd")));
@@ -342,7 +416,7 @@ mod tests {
             disabled: true,
             ..Default::default()
         };
-        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap();
         assert_eq!(lines, ["enabled tdpd.service"]);
         assert!(r.calls.contains(&"systemctl enable tdpd.service".into()));
         std::fs::remove_dir_all(&p.root).unwrap();
@@ -356,7 +430,7 @@ mod tests {
             watch: Some((p.at(cfg), String::new())),
             ..Default::default()
         };
-        repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
+        repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap();
         assert_eq!(read(&p, &format!("{cfg}.broken")), "not toml");
         assert_eq!(read(&p, cfg), DEFAULT_CONFIG_TOML);
         // The restart ran after the write, so it saw the new config.
@@ -374,7 +448,7 @@ mod tests {
         assert!(Config::parse(&old).is_ok());
         assert!(!config_ok(&p.at(cfg), CpuClass::Unknown));
         let mut r = FakeRunner::default();
-        repair(&p, Ok("isaiah"), CpuClass::Unknown, &mut r).unwrap();
+        repair(&p, Ok("isaiah"), CpuClass::Unknown, false, &mut r).unwrap();
         assert_eq!(read(&p, &format!("{cfg}.broken")), old);
         let new = Config::load(&p.at(cfg)).unwrap();
         assert!(new.advanced.force);
@@ -386,7 +460,7 @@ mod tests {
     fn repair_leaves_config_on_unsupported_cpu() {
         let p = root("unsupported", Some("not toml"), "tdp:x:964:isaiah\n");
         let mut r = FakeRunner::default();
-        let lines = repair(&p, Ok("isaiah"), CpuClass::Desktop, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::Desktop, false, &mut r).unwrap();
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), "not toml");
         assert!(!p.at("/etc/ryzen-tdp-manager/config.toml.broken").exists());
@@ -398,7 +472,7 @@ mod tests {
         let p = root("missing-dir", None, "tdp:x:964:isaiah\n");
         std::fs::remove_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
         let mut r = FakeRunner::default();
-        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap();
         assert_eq!(
             lines,
             ["wrote the default config", "restarted tdpd.service"]
@@ -415,10 +489,186 @@ mod tests {
             fail: vec!["gpasswd"],
             ..Default::default()
         };
-        let err = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap_err();
+        let err = repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("gpasswd"), "{text}");
         assert!(text.contains("restarted tdpd.service"), "{text}");
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    const GRUB: &str = "/etc/default/grub";
+    const BACKUP: &str = "/etc/default/grub.before-iomem";
+    const OLD_GRUB: &str = "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\n";
+
+    /// A root with `/etc/default/grub` and a fake `bin` holding `tools`.
+    fn boot_root(name: &str, grub: Option<&str>, tools: &[&str]) -> Paths {
+        let mut p = root(name, None, "");
+        let bin = p.at("/fakebin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for t in tools {
+            std::fs::write(bin.join(t), "").unwrap();
+        }
+        p.path = bin.display().to_string();
+        if let Some(g) = grub {
+            std::fs::create_dir_all(p.at("/etc/default")).unwrap();
+            std::fs::write(p.at(GRUB), g).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn enable_power_access_grubby() {
+        let p = boot_root("grubby", Some(OLD_GRUB), &["grubby", "update-grub"]);
+        let mut r = FakeRunner::default();
+        let line = enable_power_access(&p, &mut r).unwrap();
+        assert_eq!(
+            line,
+            "added iomem=relaxed to the boot loader; restart to enable power limits"
+        );
+        assert_eq!(r.calls, ["grubby --update-kernel=ALL --args=iomem=relaxed"]);
+        assert_eq!(
+            read(&p, GRUB),
+            OLD_GRUB,
+            "grubby leaves the GRUB file alone"
+        );
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_grub_file() {
+        let p = boot_root(
+            "grub-file",
+            Some(OLD_GRUB),
+            &["update-grub", "grub-mkconfig"],
+        );
+        let mut r = FakeRunner::default();
+        enable_power_access(&p, &mut r).unwrap();
+        assert_eq!(
+            read(&p, GRUB),
+            "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash iomem=relaxed\"\n"
+        );
+        assert_eq!(read(&p, BACKUP), OLD_GRUB);
+        assert_eq!(r.calls, ["update-grub "]);
+        // A second run, on a file that lacks the parameter again, keeps the
+        // first backup.
+        std::fs::write(p.at(GRUB), "GRUB_CMDLINE_LINUX_DEFAULT=\"\"\n").unwrap();
+        enable_power_access(&p, &mut r).unwrap();
+        assert_eq!(read(&p, BACKUP), OLD_GRUB);
+        assert_eq!(
+            read(&p, GRUB),
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"\n"
+        );
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_picks_the_first_grub_tool() {
+        let p = boot_root(
+            "grub-order",
+            Some(OLD_GRUB),
+            &["grub-mkconfig", "grub2-mkconfig"],
+        );
+        let mut r = FakeRunner::default();
+        enable_power_access(&p, &mut r).unwrap();
+        assert_eq!(r.calls, ["grub2-mkconfig -o /boot/grub2/grub.cfg"]);
+        let p2 = boot_root("grub-last", Some(OLD_GRUB), &["grub-mkconfig"]);
+        let mut r = FakeRunner::default();
+        enable_power_access(&p2, &mut r).unwrap();
+        assert_eq!(r.calls, ["grub-mkconfig -o /boot/grub/grub.cfg"]);
+        std::fs::remove_dir_all(&p.root).unwrap();
+        std::fs::remove_dir_all(&p2.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_leaves_a_set_parameter_alone() {
+        let set = "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed\"\n";
+        let p = boot_root("already", Some(set), &["update-grub"]);
+        let mut r = FakeRunner::default();
+        enable_power_access(&p, &mut r).unwrap();
+        assert_eq!(r.calls, Vec::<String>::new());
+        assert_eq!(read(&p, GRUB), set);
+        assert!(!p.at(BACKUP).exists());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_refuses_unquoted() {
+        let odd = "GRUB_CMDLINE_LINUX_DEFAULT=quiet\n";
+        let p = boot_root("unquoted", Some(odd), &["update-grub"]);
+        let mut r = FakeRunner::default();
+        let err = enable_power_access(&p, &mut r).unwrap_err().to_string();
+        assert!(err.contains(MANUAL), "{err}");
+        assert_eq!(read(&p, GRUB), odd);
+        assert!(!p.at(BACKUP).exists());
+        assert_eq!(r.calls, Vec::<String>::new());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_no_tool() {
+        // GRUB's file but no tool, then a tool but no file: nothing is written.
+        let p = boot_root("no-tool", Some(OLD_GRUB), &[]);
+        let mut r = FakeRunner::default();
+        assert_eq!(
+            enable_power_access(&p, &mut r).unwrap_err().to_string(),
+            MANUAL
+        );
+        assert_eq!(r.calls, Vec::<String>::new());
+        assert_eq!(read(&p, GRUB), OLD_GRUB);
+        assert!(!p.at(BACKUP).exists());
+        let p2 = boot_root("no-file", None, &["update-grub"]);
+        assert_eq!(
+            enable_power_access(&p2, &mut r).unwrap_err().to_string(),
+            MANUAL
+        );
+        assert_eq!(r.calls, Vec::<String>::new());
+        std::fs::remove_dir_all(&p.root).unwrap();
+        std::fs::remove_dir_all(&p2.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_errors_when_the_file_cannot_be_read() {
+        let p = boot_root("unreadable", None, &["update-grub"]);
+        // Present, but not text: never treated as an empty file.
+        std::fs::create_dir_all(p.at("/etc/default")).unwrap();
+        std::fs::write(p.at(GRUB), [0xff, 0xfe]).unwrap();
+        let mut r = FakeRunner::default();
+        let err = enable_power_access(&p, &mut r).unwrap_err().to_string();
+        assert!(err.contains("cannot read"), "{err}");
+        assert_eq!(r.calls, Vec::<String>::new());
+        assert!(!p.at(BACKUP).exists());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn enable_power_access_reports_a_failed_regenerate() {
+        let p = boot_root("regen-fails", Some(OLD_GRUB), &["update-grub"]);
+        let mut r = FakeRunner {
+            fail: vec!["update-grub"],
+            ..Default::default()
+        };
+        let err = enable_power_access(&p, &mut r).unwrap_err().to_string();
+        assert!(
+            err.contains("update-grub") && err.contains("iomem=relaxed"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn repair_skips_kernel_param_without_consent() {
+        let p = boot_root("no-consent", Some(OLD_GRUB), &["grubby", "update-grub"]);
+        let mut r = FakeRunner::default();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, false, &mut r).unwrap();
+        assert!(
+            !r.calls
+                .iter()
+                .any(|c| c.contains("grub") || c.contains("iomem")),
+            "{:?}",
+            r.calls
+        );
+        assert!(!lines.iter().any(|l| l.contains("iomem")), "{lines:?}");
+        assert_eq!(read(&p, GRUB), OLD_GRUB);
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 
@@ -437,7 +687,7 @@ mod tests {
     fn unknown_caller_skips_group_with_reason() {
         let p = root("no-user", Some(DEFAULT_CONFIG_TOML), "tdp:x:964:\n");
         let mut r = FakeRunner::default();
-        let lines = repair(&p, Err("no user has uid 1234"), CpuClass::U, &mut r).unwrap();
+        let lines = repair(&p, Err("no user has uid 1234"), CpuClass::U, false, &mut r).unwrap();
         assert!(!r.calls.iter().any(|c| c.starts_with("gpasswd")));
         assert_eq!(lines, ["skipped the tdp group: no user has uid 1234"]);
         std::fs::remove_dir_all(&p.root).unwrap();
@@ -457,6 +707,7 @@ mod tests {
             &p,
             Ok("isaiah"),
             CpuClass::Unknown,
+            false,
             &mut FakeRunner::default(),
         )
         .unwrap();
@@ -479,7 +730,13 @@ mod tests {
         let dir = cfg.parent().unwrap().to_owned();
         std::fs::write(dir.join("config.toml.broken"), "").unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let res = repair(&p, Ok("isaiah"), CpuClass::U, &mut FakeRunner::default());
+        let res = repair(
+            &p,
+            Ok("isaiah"),
+            CpuClass::U,
+            false,
+            &mut FakeRunner::default(),
+        );
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(res.is_err());
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), "not toml");

@@ -2,10 +2,87 @@
 
 use crate::DetectReport;
 use std::fmt::Write;
+use tdp_core::access::PowerAccess;
+use tdp_core::config::Profile;
+use tdp_core::cpufreq::Setting;
 use tdp_core::ipc::{ProfileSummary, Status};
 use tdp_core::ryzenadj::SUMMARY_ROWS;
 
-pub fn status(s: &Status, with_info: bool, now: u64) -> String {
+/// The settings a profile sets, one comma-separated list each for the CPU
+/// and everything else, leaving out what it does not set.
+fn profile_settings(p: &Profile) -> (Vec<String>, Vec<String>) {
+    let mut cpu = Vec::new();
+    let mut other = Vec::new();
+    if let Some(v) = &p.governor {
+        cpu.push(format!("governor {v}"));
+    }
+    if let Some(v) = &p.power_mode {
+        cpu.push(format!("power mode {v}"));
+    }
+    if let Some(v) = &p.energy_pref {
+        cpu.push(format!("energy preference {v}"));
+    }
+    if let Some(v) = p.boost {
+        cpu.push(format!("boost {}", if v { "on" } else { "off" }));
+    }
+    if let Some(v) = p.max_clock_mhz {
+        cpu.push(format!("max clock {v} MHz"));
+    }
+    match (p.gfx_min_mhz, p.gfx_max_mhz) {
+        (Some(lo), Some(hi)) => other.push(format!("graphics clock {lo}-{hi} MHz")),
+        (Some(lo), None) => other.push(format!("graphics clock from {lo} MHz")),
+        (None, Some(hi)) => other.push(format!("graphics clock up to {hi} MHz")),
+        (None, None) => {}
+    }
+    if let Some(v) = p.undervolt {
+        other.push(format!("undervolt {v}"));
+    }
+    if let Some(v) = p.skin_temp_c {
+        other.push(format!("skin temperature {v} °C"));
+    }
+    if let Some(v) = p.apu_power_w {
+        other.push(format!("APU power {v} W"));
+    }
+    (cpu, other)
+}
+
+fn setting_name(s: Setting) -> &'static str {
+    match s {
+        Setting::Governor => "governor",
+        Setting::PowerMode => "power mode",
+        Setting::EnergyPref => "energy preference",
+        Setting::Boost => "boost",
+        Setting::MaxClock => "max clock",
+    }
+}
+
+/// "governor, boost (TLP); power mode (ppd)": the settings each tool manages.
+fn locked_text(locks: &std::collections::BTreeMap<Setting, String>) -> String {
+    let mut tools: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (setting, tool) in locks {
+        match tools.iter_mut().find(|(t, _)| t == tool) {
+            Some((_, names)) => names.push(setting_name(*setting)),
+            None => tools.push((tool, vec![setting_name(*setting)])),
+        }
+    }
+    tools
+        .iter()
+        .map(|(tool, names)| format!("{} ({tool})", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn access_label(a: PowerAccess) -> Option<&'static str> {
+    match a {
+        PowerAccess::Available => None,
+        PowerAccess::SecureBoot => Some("Blocked by Secure Boot"),
+        PowerAccess::RestartPending => Some("Restart to enable"),
+        PowerAccess::NotSetUp => Some("Run Repair to enable"),
+    }
+}
+
+/// `profile` is the active profile from the config, for the settings lines.
+pub fn status(s: &Status, with_info: bool, now: u64, profile: Option<&Profile>) -> String {
     let mut o = String::new();
     let power = match s.on_ac {
         Some(true) => "on AC",
@@ -26,6 +103,32 @@ pub fn status(s: &Status, with_info: bool, now: u64) -> String {
             "Last apply: {} ({}, {ago} s ago): {result}",
             a.profile, a.reason
         );
+    }
+    if let Some(a) = &s.last_apply {
+        if let Some(e) = &a.extra_error {
+            let _ = writeln!(o, "Extra flags FAILED: {e}");
+        }
+        if !a.cpu_errors.is_empty() {
+            let _ = writeln!(o, "CPU settings FAILED: {}", a.cpu_errors.join("; "));
+        }
+        if !a.skipped.is_empty() {
+            let _ = writeln!(o, "Skipped:   {}", a.skipped.join("; "));
+        }
+    }
+    if let Some(p) = profile {
+        let (cpu, other) = profile_settings(p);
+        if !cpu.is_empty() {
+            let _ = writeln!(o, "CPU tuning: {}", cpu.join(", "));
+        }
+        if !other.is_empty() {
+            let _ = writeln!(o, "Extras:     {}", other.join(", "));
+        }
+    }
+    if !s.locks.is_empty() {
+        let _ = writeln!(o, "Locked:    {}", locked_text(&s.locks));
+    }
+    if let Some(why) = s.power_access.and_then(access_label) {
+        let _ = writeln!(o, "Power limits: unavailable ({why})");
     }
     if s.apply_pending {
         let _ = writeln!(o, "Pending:    {} applies within 2 s", s.active_profile);
@@ -87,6 +190,12 @@ pub fn detect(r: &DetectReport) -> String {
         let _ = writeln!(o, "  VDD current    up to {} A", e.current_max_a);
         let _ = writeln!(o, "  SoC current    up to {} A", e.soc_current_max_a);
     }
+    if let Some(f) = &r.family {
+        let _ = writeln!(o, "Family:   {f}");
+    }
+    if let Some(d) = &r.cpufreq_driver {
+        let _ = writeln!(o, "cpufreq driver: {d}");
+    }
     if !r.supported && r.envelope.is_some() {
         let _ = writeln!(o, "Note:     forced via [advanced] force = true");
     }
@@ -99,6 +208,7 @@ pub fn detect(r: &DetectReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tdp_core::config::Config;
     use tdp_core::cpu::CpuClass;
     use tdp_core::ipc::ApplyRecord;
     use tdp_core::mode::Mode;
@@ -134,11 +244,55 @@ mod tests {
 
     #[test]
     fn status_text() {
-        let text = status(&sample(), true, 112);
+        let text = status(&sample(), true, 112, None);
         assert!(text.contains("Mode:       auto (on battery)"), "{text}");
         assert!(text.contains("silent (ac change, 12 s ago): ok"), "{text}");
         assert!(text.contains("STAPM LIMIT         8.00 W"), "{text}");
-        assert!(!status(&sample(), false, 112).contains("Live values"));
+        assert!(!status(&sample(), false, 112, None).contains("Live values"));
+    }
+
+    #[test]
+    fn status_shows_locks_and_access() {
+        let mut s = sample();
+        s.locks.insert(Setting::Governor, "TLP".into());
+        s.locks.insert(Setting::Boost, "TLP".into());
+        s.locks
+            .insert(Setting::PowerMode, "power-profiles-daemon".into());
+        s.power_access = Some(PowerAccess::SecureBoot);
+        let a = s.last_apply.as_mut().unwrap();
+        a.extra_error = Some("bad flag".into());
+        a.skipped = vec!["CPU governor: not offered".into(), "boost: x".into()];
+        let p = Profile {
+            governor: Some("powersave".into()),
+            boost: Some(false),
+            max_clock_mhz: Some(2800),
+            undervolt: Some(-10),
+            ..Config::builtin().profiles["balanced"].clone()
+        };
+        let text = status(&s, false, 112, Some(&p));
+        for want in [
+            "Locked:    governor, boost (TLP); power mode (power-profiles-daemon)",
+            "Skipped:   CPU governor: not offered; boost: x",
+            "Power limits: unavailable (Blocked by Secure Boot)",
+            "Extra flags FAILED: bad flag",
+            "CPU tuning: governor powersave, boost off, max clock 2800 MHz",
+            "Extras:     undervolt -10",
+        ] {
+            assert!(text.contains(want), "{want}\n{text}");
+        }
+        // Quiet when there is nothing to say.
+        let mut s = sample();
+        s.power_access = Some(PowerAccess::Available);
+        let text = status(&s, false, 112, None);
+        for no in [
+            "Locked",
+            "Skipped",
+            "Power limits",
+            "Extra flags",
+            "CPU tuning",
+        ] {
+            assert!(!text.contains(no), "{no}\n{text}");
+        }
     }
 
     #[test]
@@ -146,7 +300,7 @@ mod tests {
         let mut s = sample();
         s.info = None;
         s.info_error = Some("needs ryzen_smu".into());
-        assert!(status(&s, true, 100).contains("Live values unavailable: needs ryzen_smu"));
+        assert!(status(&s, true, 100, None).contains("Live values unavailable: needs ryzen_smu"));
     }
 
     #[test]

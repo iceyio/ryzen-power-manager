@@ -133,6 +133,8 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
         membership: health::membership(&read("/etc/group"), &user, &session),
         ryzenadj_found: health::find_in_path(tdp_core::DEFAULT_RYZENADJ, &path).is_some(),
         info_error: status.map(|s| s.info_error.clone()),
+        power_access: status.and_then(|s| s.power_access),
+        boot_tool: health::boot_tool(Path::new("/"), &path),
     }
 }
 
@@ -180,6 +182,7 @@ pub fn check_label(c: Check) -> &'static str {
         Check::ServiceEnabled => "Service starts at boot",
         Check::InTdpGroup => "Your account can reach the service",
         Check::RyzenadjInstalled => "ryzenadj installed",
+        Check::PowerAccess | Check::SecureBoot | Check::BootLoader => "Power limits",
         Check::PowerTable => "ryzenadj can read the power table",
     }
 }
@@ -189,6 +192,7 @@ pub fn state_label(c: Check, s: &State) -> &'static str {
         State::Ok => "OK",
         State::Skipped => "–",
         State::NeedsRelogin => "Log out and back in",
+        State::NeedsRestart => "Restart to enable",
         State::Problem => match c {
             Check::CpuSupported => "Not supported",
             Check::ConfigLoads => "Broken",
@@ -196,6 +200,9 @@ pub fn state_label(c: Check, s: &State) -> &'static str {
             Check::ServiceEnabled => "Off",
             Check::InTdpGroup => "Not allowed",
             Check::RyzenadjInstalled => "Missing",
+            Check::PowerAccess => "Run Repair to enable",
+            Check::SecureBoot => "Blocked by Secure Boot",
+            Check::BootLoader => "Add iomem=relaxed to your boot loader, then restart",
             Check::PowerTable => "No access",
         },
     }

@@ -3,6 +3,7 @@
 //! [`evaluate`] is pure: callers gather [`Facts`] (as the user in the GUI,
 //! as root in tdpctl) and get one state per check.
 
+use crate::access::PowerAccess;
 use crate::config::Config;
 use crate::cpu::CpuClass;
 use crate::envelope::Envelope;
@@ -21,6 +22,11 @@ pub enum Check {
     ServiceEnabled,
     InTdpGroup,
     RyzenadjInstalled,
+    /// Not set up for power limits; `tdpctl repair` adds `iomem=relaxed`.
+    PowerAccess,
+    SecureBoot,
+    /// Not set up, and no boot loader tool to do it with.
+    BootLoader,
     PowerTable,
 }
 
@@ -29,7 +35,11 @@ impl Check {
     pub fn fixable(self) -> bool {
         matches!(
             self,
-            Self::ConfigLoads | Self::ServiceRunning | Self::ServiceEnabled | Self::InTdpGroup
+            Self::ConfigLoads
+                | Self::ServiceRunning
+                | Self::ServiceEnabled
+                | Self::InTdpGroup
+                | Self::PowerAccess
         )
     }
 }
@@ -42,6 +52,8 @@ pub enum State {
     Skipped,
     /// In the group, but this login session started before that.
     NeedsRelogin,
+    /// Fixed, but the machine has to restart first.
+    NeedsRestart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +75,10 @@ pub struct Facts {
     /// `None`: the service is down. `Some(None)`: ryzenadj read the power
     /// table. `Some(Some(e))`: it could not.
     pub info_error: Option<Option<String>>,
+    /// From the daemon's status; `None` when the service is down.
+    pub power_access: Option<PowerAccess>,
+    /// grubby, or GRUB with a tool to regenerate its config (see [`boot_tool`]).
+    pub boot_tool: bool,
 }
 
 pub fn evaluate(f: &Facts) -> Vec<(Check, State)> {
@@ -88,10 +104,20 @@ pub fn evaluate(f: &Facts) -> Vec<(Check, State)> {
             },
         ),
         (Check::RyzenadjInstalled, ok(f.ryzenadj_found)),
+        match f.power_access {
+            Some(PowerAccess::Available) => (Check::PowerAccess, State::Ok),
+            Some(PowerAccess::RestartPending) => (Check::PowerAccess, State::NeedsRestart),
+            Some(PowerAccess::SecureBoot) => (Check::SecureBoot, State::Problem),
+            Some(PowerAccess::NotSetUp) if f.boot_tool => (Check::PowerAccess, State::Problem),
+            Some(PowerAccess::NotSetUp) => (Check::BootLoader, State::Problem),
+            None => (Check::PowerAccess, State::Skipped),
+        },
         (
             Check::PowerTable,
             match &f.info_error {
-                Some(e) if f.ryzenadj_found => ok(e.is_none()),
+                Some(e) if f.ryzenadj_found && f.power_access == Some(PowerAccess::Available) => {
+                    ok(e.is_none())
+                }
                 _ => State::Skipped,
             },
         ),
@@ -201,6 +227,19 @@ pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Whether `iomem=relaxed` can be added to the boot loader: `grubby`, or
+/// `/etc/default/grub` under `root` plus a tool that regenerates GRUB's config.
+pub fn boot_tool(root: &Path, path_var: &str) -> bool {
+    // The sbin directories are often missing from a user's PATH.
+    let path = format!("{path_var}:/usr/sbin:/sbin");
+    let has = |n| find_in_path(n, &path).is_some();
+    has("grubby")
+        || (root.join("etc/default/grub").is_file()
+            && ["update-grub", "grub2-mkconfig", "grub-mkconfig"]
+                .into_iter()
+                .any(has))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +255,8 @@ mod tests {
             membership: Membership::Member,
             ryzenadj_found: true,
             info_error: Some(None),
+            power_access: Some(PowerAccess::Available),
+            boot_tool: true,
         }
     }
 
@@ -226,7 +267,7 @@ mod tests {
     #[test]
     fn all_good() {
         let r = evaluate(&good());
-        assert_eq!(r.len(), 7);
+        assert_eq!(r.len(), 8);
         assert!(r.iter().all(|(_, s)| *s == State::Ok), "{r:?}");
         assert_eq!(problems(&r), []);
     }
@@ -257,6 +298,71 @@ mod tests {
         });
         assert_eq!(state(&r, Check::PowerTable), State::Skipped);
         assert_eq!(state(&r, Check::RyzenadjInstalled), State::Problem);
+    }
+
+    #[test]
+    fn access_rows() {
+        let row = |access, boot_tool| {
+            let r = evaluate(&Facts {
+                power_access: access,
+                boot_tool,
+                ..good()
+            });
+            let rows: Vec<_> = r
+                .iter()
+                .filter(|(c, _)| {
+                    matches!(
+                        c,
+                        Check::PowerAccess | Check::SecureBoot | Check::BootLoader
+                    )
+                })
+                .cloned()
+                .collect();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            (rows[0].clone(), state(&r, Check::PowerTable))
+        };
+        let a = PowerAccess::Available;
+        assert_eq!(row(Some(a), true).0, (Check::PowerAccess, State::Ok));
+        assert_eq!(row(Some(a), true).1, State::Ok);
+        let restart = row(Some(PowerAccess::RestartPending), true);
+        assert_eq!(restart.0, (Check::PowerAccess, State::NeedsRestart));
+        assert_eq!(restart.1, State::Skipped);
+        let sb = row(Some(PowerAccess::SecureBoot), true);
+        assert_eq!(sb.0, (Check::SecureBoot, State::Problem));
+        assert_eq!(sb.1, State::Skipped);
+        let not = PowerAccess::NotSetUp;
+        let fixable = row(Some(not), true);
+        assert_eq!(fixable.0, (Check::PowerAccess, State::Problem));
+        assert_eq!(fixable.1, State::Skipped);
+        assert_eq!(row(Some(not), false).0, (Check::BootLoader, State::Problem));
+        assert_eq!(row(None, true).0, (Check::PowerAccess, State::Skipped));
+        let r = evaluate(&Facts {
+            power_access: Some(not),
+            ..good()
+        });
+        assert_eq!(problems(&r), [Check::PowerAccess]);
+        assert!(!Check::SecureBoot.fixable() && !Check::BootLoader.fixable());
+    }
+
+    #[test]
+    fn boot_tool_needs_grubby_or_grub_with_a_tool() {
+        let dir = std::env::temp_dir().join(format!("tdp-core-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.join("etc/default")).unwrap();
+        let path = bin.display().to_string();
+        // Real grub tools may sit in /usr/bin; only assert what the PATH adds.
+        std::fs::write(bin.join("grubby"), "").unwrap();
+        assert!(boot_tool(&dir, &path));
+        std::fs::remove_file(bin.join("grubby")).unwrap();
+        std::fs::write(bin.join("update-grub"), "").unwrap();
+        if find_in_path("grubby", "/usr/sbin:/sbin").is_none() {
+            assert!(!boot_tool(&dir, &path), "no /etc/default/grub");
+        }
+        std::fs::write(dir.join("etc/default/grub"), "").unwrap();
+        assert!(boot_tool(&dir, &path));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
