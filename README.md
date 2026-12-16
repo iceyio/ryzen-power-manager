@@ -14,7 +14,7 @@
 
 <br />
 
-<img src="docs/assets/Ryzen%20Power%20Manager.png" alt="Ryzen Power Manager" width="800" />
+<img src="docs/assets/Ryzen%20Power%20Manager.png?v=2" alt="Ryzen Power Manager" width="800" />
 
 <br />
 
