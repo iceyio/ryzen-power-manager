@@ -660,9 +660,14 @@ impl App {
         if !cfg.profiles.contains_key(&self.selected) {
             self.selected = first_profile(&cfg);
         }
-        self.draft = (cfg != loaded.cfg).then_some(cfg);
         self.renaming = None;
         self.dialog = None;
+        // Already the defaults: dropping the edits is the whole reset.
+        if cfg == loaded.cfg {
+            self.draft = None;
+            return Task::none();
+        }
+        self.draft = Some(cfg);
         let task = self.save();
         if self.saving {
             self.reset_undo = Some(undo);
@@ -1236,6 +1241,17 @@ mod tests {
         assert_eq!(draft.daemon.reapply_interval_secs, 120);
         assert!(draft.profiles.contains_key("custom-1"));
         assert_eq!(a.selected, "custom-1");
+    }
+
+    #[test]
+    fn reset_on_default_config_clears_edits() {
+        let mut a = app();
+        send(&mut a, Message::SetReapply(120));
+        assert!(a.is_dirty());
+        send(&mut a, Message::Action(Action::Reset));
+        assert!(!a.is_dirty());
+        assert!(a.dialog.is_none());
+        assert!(!a.saving);
     }
 
     #[test]
