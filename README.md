@@ -50,7 +50,8 @@ tdpctl reapply             # apply the active profile again now
 tdpctl reload              # re-read the config (rejected if invalid)
 tdpctl detect              # CPU class and envelope (no daemon needed)
 tdpctl check-config [PATH] # validate a config (no daemon needed)
-sudo tdpctl repair         # restart or enable the service, fix a broken config, add you to the tdp group
+sudo tdpctl repair         # restart or enable the service, fix a broken config, add you to the tdp group,
+                           # and offer to set up power limits (asks first; --yes skips that)
 sudo tdpctl restart        # restart the service
 sudo tdpctl uninstall      # remove everything (asks first; --yes skips that)
 ```
@@ -72,10 +73,12 @@ low_battery_profile = "eco"
 
 [advanced]
 allow_soc_limits = false     # enables per-profile soc_* limits
+allow_undervolt = false      # enables per-profile undervolt
 force = false                # allow desktop/unknown CPUs
 
 [envelope]                   # optional overrides of the class envelope
 stapm_max_w = 28
+# undervolt_min = -30        # deepest undervolt allowed (-50 to 0)
 
 [profiles.balanced]
 stapm_w = 15                 # sustained power (STAPM)
@@ -86,6 +89,16 @@ temp_c = 90                  # temperature target (Tctl)
 # vrm_max_current_a = 70     # optional VDD EDC limit
 # soc_current_a = 12         # optional SoC TDC, needs allow_soc_limits
 # soc_max_current_a = 15     # optional SoC EDC, needs allow_soc_limits
+# power_mode = "balanced"    # platform profile
+# energy_pref = "balance_performance"
+# governor = "schedutil"
+# boost = true
+# max_clock_mhz = 3700
+# undervolt = -10            # needs allow_undervolt
+# gfx_min_mhz = 400
+# gfx_max_mhz = 1100
+# skin_temp_c = 45
+# apu_power_w = 25
 ```
 
 | Key                                          | Meaning                                                                                                                                                                       |
@@ -100,6 +113,40 @@ temp_c = 90                  # temperature target (Tctl)
 | `stapm_w`, `slow_w`, `fast_w`                | Whole-number watts satisfying `stapm_w ≤ slow_w ≤ fast_w` within the active envelope.                                                                                         |
 | `temp_c`                                     | Whole-number °C within the envelope (hard ceiling 105 °C).                                                                                                                    |
 | `vrm_current_a`, `vrm_max_current_a`         | Optional VDD current limits in amps; only sent when set.                                                                                                                      |
+| `power_mode`                                 | ACPI platform profile, one of `/sys/firmware/acpi/platform_profile_choices`.                                                                                                  |
+| `energy_pref`                                | Energy preference on `amd-pstate`, one of `energy_performance_available_preferences`. Not applied while the governor is `performance`.                                       |
+| `governor`                                   | CPU governor, one of `scaling_available_governors`.                                                                                                                           |
+| `boost`                                      | CPU boost on (`true`) or off (`false`).                                                                                                                                       |
+| `max_clock_mhz`                              | Highest CPU clock in MHz, kept within what the chip allows.                                                                                                                   |
+| `undervolt`                                  | All-core Curve Optimizer offset, `undervolt_min` to 0. Needs `allow_undervolt`. When you turn it off, the next apply sets 0 once.                                             |
+| `gfx_min_mhz`, `gfx_max_mhz`                 | Lowest and highest graphics clock in MHz (200–3000).                                                                                                                          |
+| `skin_temp_c`                                | Surface temperature limit in °C (35 up to the temperature ceiling).                                                                                                           |
+| `apu_power_w`                                | APU power limit in watts, on laptops with an AMD graphics card.                                                                                                               |
+| `allow_undervolt`, `undervolt_min`           | `allow_undervolt` turns the `undervolt` key on. `undervolt_min` in `[envelope]` sets how deep it may go (default -30, never below -50). Too much undervolt makes the system unstable. |
+
+The CPU, graphics and undervolt keys are all optional. A key that is left out isn't touched, so the machine keeps whatever it had. A value your machine doesn't offer is skipped and shown in `tdpctl status`. In `tdp-gui`, the graphics clocks, surface temperature and APU power have a toggle; off means **Not set**. Rows your machine can't use are hidden.
+
+### Other power tools
+
+When another power tool is running, the settings it manages are left alone, shown as **Managed by** that tool in `tdp-gui`, and listed under `Locked:` in `tdpctl status`. Power limits always apply.
+
+| Tool                                      | Settings left alone                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| TLP                                       | Only the ones its config sets: `governor`, `boost`, `energy_pref`, `max_clock_mhz`, `power_mode`       |
+| power-profiles-daemon, tuned-ppd          | `power_mode`, `energy_pref`, `governor`, `boost`                                                       |
+| asusd                                     | `power_mode`, `energy_pref`                                                                            |
+| cpupower                                  | `governor`, `max_clock_mhz`                                                                            |
+| tuned, auto-cpufreq, system76-power       | All five CPU settings                                                                                  |
+
+### Power limits
+
+Power limits, graphics clocks, undervolt, surface temperature and APU power go through `ryzenadj`. When it can't reach the chip, the CPU settings still apply and the rest waits. `tdp-gui` greys out the Power section with one of these labels:
+
+| Label                      | What to do                                                                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Run Repair to enable**   | Run **Repair** in `tdp-gui` or `sudo tdpctl repair`. It adds `iomem=relaxed` to the boot loader (GRUB or grubby) after asking, then restart. On other boot loaders, add it yourself. |
+| **Restart to enable**      | `iomem=relaxed` is set for the next boot. Restart.                                                                                           |
+| **Blocked by Secure Boot** | Secure Boot blocks `iomem=relaxed`. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.                  |
 
 | Class | Matches                                                                       | STAPM  | Fast PPT max | Temp     | VDD / SoC current max |
 | ----- | ----------------------------------------------------------------------------- | ------ | ------------ | -------- | --------------------- |
