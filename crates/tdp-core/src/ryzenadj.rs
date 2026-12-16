@@ -1,6 +1,7 @@
 //! `ryzenadj` argument building and `--info` parsing.
 
 use crate::config::Profile;
+use crate::envelope::UNDERVOLT_HARD_MIN;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -115,13 +116,15 @@ pub fn supports(family: &str, f: Feature) -> bool {
 
 /// Value for `--set-coall` (Curve Optimizer, all cores). Negative offsets are
 /// sent as `0x100000 - |n|`, zero as `0`. `None` when the family is not in the
-/// undervolt table, or the offset is positive or does not fit in 20 bits.
+/// undervolt table, or the offset is positive or below `UNDERVOLT_HARD_MIN`
+/// (the SMU reads the value as 20-bit two's complement, so anything past -0x80000
+/// would wrap to an overvolt; the hard floor keeps it far from that).
 // Same encoding in every table family: Universal x86 Tuning Utility PresetCommandBuilder.cs
 // (APU and Dragon/Fire Range branches), G-Helper RyzenSmu.cs EncodeCurve, RyzenAdj issues
 // #296/#302 and #398 (Strix Halo, 0xFFFE2 = -30).
 // https://github.com/FlyGoat/RyzenAdj/issues/302
 pub fn encode_undervolt(family: &str, offset: i32) -> Option<u32> {
-    if !supports(family, Feature::Undervolt) || !(-0xF_FFFF..=0).contains(&offset) {
+    if !supports(family, Feature::Undervolt) || !(UNDERVOLT_HARD_MIN..=0).contains(&offset) {
         return None;
     }
     Some((0x10_0000 - offset.unsigned_abs()) & 0xF_FFFF)
@@ -387,8 +390,11 @@ PM Table Version: 1e0004
         assert_eq!(encode_undervolt("Strix Halo", -30), Some(0xF_FFE2));
         assert_eq!(encode_undervolt("Picasso", -10), None);
         assert_eq!(encode_undervolt("Unknown", -10), None);
-        // Positive offsets and offsets past the 20-bit field are not sent.
+        // Positive offsets and offsets below the hard floor (-50) are not sent.
         assert_eq!(encode_undervolt("Phoenix", 5), None);
+        assert_eq!(encode_undervolt("Phoenix", -50), Some(0x10_0000 - 50));
+        assert_eq!(encode_undervolt("Phoenix", -51), None);
+        assert_eq!(encode_undervolt("Phoenix", -0x8_0001), None);
         assert_eq!(encode_undervolt("Phoenix", -0x10_0001), None);
         assert_eq!(undervolt_reset_arg(), "--set-coall=0");
     }
