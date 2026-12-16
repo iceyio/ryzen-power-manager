@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-17
+
+### Changed
+
+- `tdp-gui`: Replaced the top navigation bar with a vertically centered
+  floating pill sidebar on the left containing stacked icon + label tabs.
+- `tdp-gui`: Restored pure-white light-mode cards and neutral surfaces with
+  softer slate-gray text (`#3b3f46`), lighter orange (`#ff9442`) and light
+  sky-blue (`#70beff`) accents, and clearer chart fills on white.
+- `tdp-gui`: Enlarged the **Status** tab's CPU/iGPU header and telemetry
+  cards/gauges, promoted **Power Usage** and **Battery Draw** to main card
+  headings, and removed the redundant `"Power"` title and colour dots.
+
 ## [2.0.2] - 2026-12-17
 
 ### Added
@@ -279,7 +292,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.3
 [2.0.2]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.2
 [2.0.1]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.1
 [2.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.0
