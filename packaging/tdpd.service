@@ -1,7 +1,7 @@
 [Unit]
 Description=ryzen-tdp-manager daemon (AMD Ryzen power limits)
 Documentation=https://github.com/isaiah76/ryzen-tdp-manager
-After=systemd-modules-load.service
+After=systemd-modules-load.service tlp.service power-profiles-daemon.service
 
 [Service]
 Type=simple
