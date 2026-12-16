@@ -207,8 +207,11 @@ pub fn apply(root: &Path, p: &Profile, locked: &BTreeSet<Setting>, dry_run: bool
             if !file.exists() {
                 continue;
             }
-            let limit = read(&dir.join("cpuinfo_max_freq")).and_then(|s| s.parse::<u32>().ok());
-            let khz = mhz.saturating_mul(1000).min(limit.unwrap_or(u32::MAX));
+            let bound = |f: &str| read(&dir.join(f)).and_then(|s| s.parse::<u32>().ok());
+            // Without cpuinfo_min_freq only the upper bound applies.
+            let hi = bound("cpuinfo_max_freq").unwrap_or(u32::MAX);
+            let lo = bound("cpuinfo_min_freq").unwrap_or(0).min(hi);
+            let khz = mhz.saturating_mul(1000).clamp(lo, hi);
             write_all(
                 "Max CPU clock",
                 &[file],
@@ -378,6 +381,18 @@ mod tests {
             read(&root, &format!("{POLICY}1/scaling_max_freq")),
             "4000000"
         );
+        // Clamped up to cpuinfo_min_freq, so a 0 MHz value is never written.
+        for mhz in [100, 0] {
+            let p = Profile {
+                max_clock_mhz: Some(mhz),
+                ..profile()
+            };
+            apply(&root, &p, &BTreeSet::new(), false);
+            assert_eq!(
+                read(&root, &format!("{POLICY}0/scaling_max_freq")),
+                "400000"
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
