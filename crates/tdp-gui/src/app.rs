@@ -96,14 +96,12 @@ pub struct App {
 
 /// The daemon's graphs as `(seconds ago, value)` pairs.
 #[derive(Debug, Clone, Default)]
-pub struct Series4 {
+pub struct Readings {
     pub temp: Vec<(f32, f32)>,
     pub power: Vec<(f32, f32)>,
     pub clock: Vec<(f32, f32)>,
     pub usage: Vec<(f32, f32)>,
 }
-
-pub type Readings = Series4;
 
 /// The Settings tiles that run something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,7 +247,7 @@ fn daemon_history() -> Result<Readings, String> {
             power,
             clock,
             usage,
-        }) => Ok(Series4 {
+        }) => Ok(Readings {
             temp,
             power,
             clock,
@@ -384,7 +382,10 @@ impl App {
     pub fn pinned_message(&self, name: &str) -> Option<&'static str> {
         self.status
             .as_ref()
-            .is_ok_and(|s| s.mode == Mode::Manual && s.active_profile == name)
+            .is_ok_and(|s| {
+                s.mode == Mode::Manual
+                    && (s.active_profile == name || self.repin.as_deref() == Some(name))
+            })
             .then_some(PINNED_MESSAGE)
     }
 
@@ -492,11 +493,17 @@ impl App {
 
     /// Readings the daemon does not record for us, once a second.
     fn sample_locally(&mut self) {
+        if self.daemon_history && self.daemon_cpu_history {
+            return;
+        }
         let now = Instant::now();
         if !self.daemon_history
             && let Some(t) = self.k10temp.as_deref().and_then(monitor::read_temp_c)
         {
             self.temp.push(now, t);
+        }
+        if self.daemon_cpu_history {
+            return;
         }
         // Read every second, so the first usage delta is ready after one tick.
         let times = std::fs::read_to_string(monitor::PROC_STAT)
@@ -507,9 +514,6 @@ impl App {
             .zip(times)
             .and_then(|(p, c)| monitor::usage_percent(p, c));
         self.prev_times = times;
-        if self.daemon_cpu_history {
-            return;
-        }
         if let Some(c) = monitor::read_clock_ghz(Path::new(monitor::CPU_ROOT)) {
             self.clock.push(now, c);
         }
@@ -715,6 +719,10 @@ impl App {
         match a {
             Action::Repair => {
                 self.dialog_notice = Some(msg);
+                if saved && !self.is_dirty() {
+                    self.reload();
+                    self.refresh_about(tdp_core::cpu::detect().ok().as_ref());
+                }
                 return self.check();
             }
             Action::Uninstall if saved => {
@@ -812,30 +820,49 @@ impl App {
         Task::none()
     }
 
+    fn switch_tab(&mut self, t: Tab) -> Task<Message> {
+        let changed = self.tab != t;
+        if changed && self.busy != Some(Action::Uninstall) {
+            self.notice = None;
+        }
+        self.tab = t;
+        if t == Tab::Settings {
+            return read_service_state();
+        }
+        if changed && t == Tab::Status {
+            return Task::perform(off_thread(daemon_history), Message::History);
+        }
+        Task::none()
+    }
+
+    fn status_tick(&self) -> Task<Message> {
+        let mut tasks = vec![ask_daemon(Request::Status { info: false }, Message::Status)];
+        if self.tab == Tab::Status {
+            tasks.push(Task::perform(off_thread(daemon_history), Message::History));
+        }
+        if self.tab == Tab::Settings {
+            tasks.push(read_service_state());
+        }
+        Task::batch(tasks)
+    }
+
     pub fn update(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::StartRename(name) => {
                 self.renaming = Some((name.clone(), name));
                 return iced::widget::operation::focus(RENAME_ID);
             }
-            Message::Tab(t) => {
-                self.tab = t;
-                if t == Tab::Settings {
-                    return read_service_state();
-                }
-            }
+            Message::Tab(t) => return self.switch_tab(t),
             Message::SensorTick => self.sample_locally(),
-            Message::StatusTick => {
-                let mut tasks = vec![
-                    ask_daemon(Request::Status { info: false }, Message::Status),
-                    Task::perform(off_thread(daemon_history), Message::History),
-                ];
-                if self.tab == Tab::Settings {
-                    tasks.push(read_service_state());
+            Message::StatusTick => return self.status_tick(),
+            Message::Status(r) => {
+                if let Ok(s) = &r
+                    && s.mode == Mode::Auto
+                {
+                    self.repin = None;
                 }
-                return Task::batch(tasks);
+                self.status = r;
             }
-            Message::Status(r) => self.status = r,
             Message::History(r) => self.history(r),
             Message::ModeAuto | Message::ModeManual | Message::PickManual(_) => {
                 if let Some(req) = self.status.as_ref().ok().and_then(|s| mode_request(&m, s)) {
@@ -1100,7 +1127,7 @@ mod tests {
         let mut a = app();
         send(
             &mut a,
-            Message::History(Ok(Series4 {
+            Message::History(Ok(Readings {
                 temp: vec![(0.0, 50.0)],
                 power: vec![(0.0, 5.0)],
                 clock: vec![(0.0, 2.1)],
@@ -1118,9 +1145,9 @@ mod tests {
         a.usage.push(Instant::now(), 12.0);
         send(
             &mut a,
-            Message::History(Ok(Series4 {
+            Message::History(Ok(Readings {
                 temp: vec![(0.0, 50.0)],
-                ..Series4::default()
+                ..Readings::default()
             })),
         );
         assert_eq!(
@@ -1136,10 +1163,10 @@ mod tests {
         let power = vec![(5.0, 4.5)];
         send(
             &mut a,
-            Message::History(Ok(Series4 {
+            Message::History(Ok(Readings {
                 temp,
                 power,
-                ..Series4::default()
+                ..Readings::default()
             })),
         );
         assert_eq!((a.temp.latest(), a.power.latest()), (Some(51.0), Some(4.5)));
@@ -1372,5 +1399,60 @@ mod tests {
         assert_eq!(draft.envelope.stapm_max_w, Some(30));
         assert_eq!(draft.profiles, defaults.profiles);
         assert_eq!(draft.daemon, defaults.daemon);
+    }
+
+    #[test]
+    fn broken_config_can_repair_and_reloads_on_success() {
+        let dir = std::env::temp_dir().join(format!("tdp-gui-app-{}-repair", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(&cfg_path, DEFAULT_CONFIG_TOML).unwrap();
+
+        let mut a = App::new(
+            Err("cannot parse config".into()),
+            Some(dir.join("gui.toml")),
+            None,
+            CpuClass::U,
+        );
+        a.config_path = cfg_path;
+        send(&mut a, Message::Action(Action::Repair));
+        assert_eq!(a.dialog, Some(Dialog::Repair(None)));
+        send(
+            &mut a,
+            Message::ActionDone(Action::Repair, SaveOutcome::Saved),
+        );
+        assert!(a.loaded.is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn renamed_pinned_profile_cannot_be_deleted() {
+        let mut a = app();
+        send(&mut a, Message::New);
+        send(
+            &mut a,
+            Message::Status(Ok(sample_status(Mode::Manual, "custom-1"))),
+        );
+        send(&mut a, Message::StartRename("custom-1".into()));
+        send(&mut a, Message::RenameText("Gaming".into()));
+        send(&mut a, Message::RenameCommit);
+        assert_eq!(a.pinned_message("gaming"), Some(PINNED_MESSAGE));
+        send(&mut a, Message::Delete("gaming".into()));
+        assert!(a.config().unwrap().profiles.contains_key("gaming"));
+        assert_eq!(a.notice.as_deref(), Some(PINNED_MESSAGE));
+    }
+
+    #[test]
+    fn tab_switch_clears_notice_except_during_uninstall() {
+        let mut a = app();
+        a.notice = Some("Saved".into());
+        send(&mut a, Message::Tab(Tab::Profiles));
+        assert_eq!(a.notice, None);
+
+        a.busy = Some(Action::Uninstall);
+        a.notice = Some(UNINSTALL_RUNNING.into());
+        send(&mut a, Message::Tab(Tab::Status));
+        assert_eq!(a.notice.as_deref(), Some(UNINSTALL_RUNNING));
     }
 }

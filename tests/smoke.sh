@@ -143,4 +143,25 @@ if [[ $EUID -ne 0 ]]; then
   [[ $code -eq 4 && $out == *"must run as root"* ]] || fail "apply-config as non-root: $code $out"
 fi
 
+echo "== installer skips starting tdpd on unsupported CPUs"
+(
+  # shellcheck source=install.sh
+  source "$root/install.sh"
+  log=$work/install-calls.log
+  sudo() { echo "$*" >>"$log"; }
+  tdpctl() {
+    if [[ $1 == check-config ]]; then
+      return 1
+    fi
+    return 0
+  }
+  out=$(start_service_if_supported 2>&1)
+  grep -q 'force = true' <<<"$out" || fail "missing force = true warning: $out"
+  [[ ! -s $log ]] || fail "systemctl was called on unsupported CPU: $(cat "$log")"
+  tdpctl() { return 0; }
+  start_service_if_supported >/dev/null 2>&1
+  grep -qx 'systemctl enable tdpd.service' "$log" || fail "systemctl enable not called"
+  grep -qx 'systemctl restart tdpd.service' "$log" || fail "systemctl restart not called"
+)
+
 echo "PASS ($(wc -l <"$FAKE_RYZENADJ_LOG") ryzenadj calls)"

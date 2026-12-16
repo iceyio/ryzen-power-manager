@@ -392,6 +392,21 @@ mod tests {
     }
 
     #[test]
+    fn detect_reports_unsupported_desktop_cpu() {
+        let dir = temp_dir("desktop-default");
+        let missing = dir.join("config.toml");
+        let desktop = Cpu {
+            model: "AMD Ryzen 7 5800X 8-Core Processor".into(),
+            class: CpuClass::Desktop,
+        };
+        let report = build_detect_report(None, &missing, desktop).unwrap();
+        assert!(!report.supported);
+        assert_eq!(report.envelope, None);
+        assert!(report.note.unwrap().contains("force = true"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn detect_errors_on_corrupt_default_config() {
         let dir = temp_dir("corrupt-default");
         let cfg = dir.join("config.toml");

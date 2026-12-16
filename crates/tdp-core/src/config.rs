@@ -100,9 +100,6 @@ impl Config {
     }
 }
 
-/// First line of a config written by tdp-gui.
-pub const GENERATED_MARKER: &str = "# Written by tdp-gui.";
-
 const GENERATED_HEADER: &str = "\
 # Written by tdp-gui. Comments added by hand are not kept when it saves.
 #
@@ -123,11 +120,6 @@ const GENERATED_HEADER: &str = "\
 pub fn render(cfg: &Config) -> String {
     let body = toml::to_string(cfg).expect("Config always serializes to TOML");
     format!("{GENERATED_HEADER}\n{body}")
-}
-
-/// Whether `text` was written by [`render`].
-pub fn is_generated(text: &str) -> bool {
-    text.starts_with(GENERATED_MARKER)
 }
 
 #[cfg(test)]
@@ -172,17 +164,15 @@ mod tests {
     }
 
     #[test]
-    fn render_has_comment_header_and_marker() {
+    fn render_has_comment_header() {
         let text = render(&Config::builtin());
-        assert!(text.starts_with(GENERATED_MARKER));
+        assert!(text.starts_with("# Written by tdp-gui."));
         let before_first_table = text.split("\n[").next().unwrap();
         assert!(
             before_first_table
                 .lines()
                 .all(|l| l.is_empty() || l.starts_with('#'))
         );
-        assert!(is_generated(&text));
-        assert!(!is_generated(DEFAULT_CONFIG_TOML));
     }
 
     #[test]

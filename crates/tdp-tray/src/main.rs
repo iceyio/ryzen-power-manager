@@ -50,20 +50,10 @@ impl View {
 
     fn fetch_profiles(socket: &std::path::Path, status: Status) -> Self {
         match ipc::call(socket, &Request::List) {
-            Ok(Response::Profiles { mut profiles }) => {
-                profiles.sort_by(|a, b| {
-                    (a.stapm_w, a.slow_w, a.fast_w, a.name.as_str()).cmp(&(
-                        b.stapm_w,
-                        b.slow_w,
-                        b.fast_w,
-                        b.name.as_str(),
-                    ))
-                });
-                Self::Running {
-                    status: Box::new(status),
-                    profiles,
-                }
-            }
+            Ok(Response::Profiles { profiles }) => Self::Running {
+                status: Box::new(status),
+                profiles,
+            },
             Ok(Response::Error { message }) => Self::Unavailable(message),
             Ok(_) => Self::Unavailable("unexpected reply from daemon".into()),
             Err(e) => Self::Unavailable(e.to_string()),
@@ -214,15 +204,7 @@ fn display_profile_name(name: &str) -> String {
 
 /// Strips redundant integrated-GPU suffixes (e.g. `" w/ Radeon Vega Mobile Gfx"`).
 fn short_cpu_model(model: &str) -> String {
-    let lower = model.to_ascii_lowercase();
-    let cut = [" w/ ", " with "]
-        .into_iter()
-        .filter_map(|pat| lower.find(pat))
-        .min();
-    match cut {
-        Some(idx) => model[..idx].trim().to_string(),
-        None => model.trim().to_string(),
-    }
+    tdp_core::cpu::split_model(model).0.to_string()
 }
 
 /// Collapses whitespace/newlines to single spaces and truncates cleanly with an ellipsis.
@@ -670,6 +652,10 @@ mod tests {
         assert_eq!(
             short_cpu_model("AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx"),
             "AMD Ryzen 5 PRO 3500U"
+        );
+        assert_eq!(
+            short_cpu_model("AMD Ryzen 7 4800H with Radeon Graphics"),
+            "AMD Ryzen 7 4800H"
         );
         assert_eq!(
             single_line_truncate("line one\n  line two   extra", 16),

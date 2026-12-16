@@ -98,6 +98,20 @@ pub fn classify(model: &str) -> CpuClass {
     }
 }
 
+/// Splits a CPU model string into processor and integrated graphics parts,
+/// handling both `" w/ "` and `" with "` case-insensitively.
+pub fn split_model(model: &str) -> (&str, Option<&str>) {
+    let lower = model.to_ascii_lowercase();
+    let found = [" w/ ", " with "]
+        .into_iter()
+        .filter_map(|pat| lower.find(pat).map(|idx| (idx, pat.len())))
+        .min_by_key(|&(idx, _)| idx);
+    match found {
+        Some((idx, len)) => (model[..idx].trim(), Some(model[idx + len..].trim())),
+        None => (model.trim(), None),
+    }
+}
+
 /// Reads `/proc/cpuinfo` and classifies the CPU.
 pub fn detect() -> std::io::Result<Cpu> {
     let text = std::fs::read_to_string("/proc/cpuinfo")?;
@@ -171,5 +185,25 @@ mod tests {
         for (model, want) in cases {
             assert_eq!(classify(model), want, "{model}");
         }
+    }
+
+    #[test]
+    fn splits_model_and_graphics() {
+        assert_eq!(
+            split_model("AMD Ryzen 5 PRO 3500U w/ Radeon Vega Mobile Gfx"),
+            ("AMD Ryzen 5 PRO 3500U", Some("Radeon Vega Mobile Gfx"))
+        );
+        assert_eq!(
+            split_model("AMD Ryzen 7 4800H with Radeon Graphics"),
+            ("AMD Ryzen 7 4800H", Some("Radeon Graphics"))
+        );
+        assert_eq!(
+            split_model("AMD Ryzen 7 5800H WITH Radeon Graphics"),
+            ("AMD Ryzen 7 5800H", Some("Radeon Graphics"))
+        );
+        assert_eq!(
+            split_model("AMD Ryzen 7 5800H"),
+            ("AMD Ryzen 7 5800H", None)
+        );
     }
 }

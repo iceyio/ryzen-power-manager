@@ -2,14 +2,17 @@
 //! app applies these to its draft config.
 
 use std::ops::RangeInclusive;
+use std::sync::LazyLock;
 use tdp_core::config::{Config, Profile};
 use tdp_core::envelope::Envelope;
 use tdp_core::validate::is_valid_profile_name;
 
+static BUILTIN: LazyLock<Config> = LazyLock::new(Config::builtin);
+
 /// Profiles shipped in the default config. They can be edited and reset,
 /// but not renamed or deleted.
 pub fn is_builtin(name: &str) -> bool {
-    Config::builtin().profiles.contains_key(name)
+    BUILTIN.profiles.contains_key(name)
 }
 
 /// "balanced" → "Balanced".
@@ -187,15 +190,14 @@ pub fn delete(cfg: &mut Config, name: &str) -> Result<(), EditError> {
 /// Whether a built-in profile's four editable values differ from its
 /// defaults, i.e. whether "Reset to default" would change anything.
 pub fn changed_from_default(name: &str, p: &Profile) -> bool {
-    Config::builtin().profiles.get(name).is_some_and(|d| {
+    BUILTIN.profiles.get(name).is_some_and(|d| {
         (d.stapm_w, d.slow_w, d.fast_w, d.temp_c) != (p.stapm_w, p.slow_w, p.fast_w, p.temp_c)
     })
 }
 
 /// Restores a built-in profile's four core values; current limits stay.
 pub fn reset(cfg: &mut Config, name: &str) -> Result<(), EditError> {
-    let builtin = Config::builtin();
-    let Some(d) = builtin.profiles.get(name) else {
+    let Some(d) = BUILTIN.profiles.get(name) else {
         return Err(EditError::BuiltIn);
     };
     let p = cfg.profiles.get_mut(name).ok_or(EditError::Missing)?;

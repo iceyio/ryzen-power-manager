@@ -264,6 +264,19 @@ install_gui() {
   fi
 }
 
+start_service_if_supported() {
+  tdpctl detect || true
+  if tdpctl check-config >/dev/null 2>&1; then
+    say "Starting tdpd"
+    sudo systemctl enable tdpd.service
+    sudo systemctl restart tdpd.service
+  else
+    warn "This CPU or config is not supported by default, so tdpd was not started."
+    warn "Check with 'tdpctl check-config'. On a desktop/unknown CPU, set force = true under [advanced] in $CONFIG, then run:"
+    warn "  sudo systemctl enable --now tdpd.service"
+  fi
+}
+
 main() {
   [[ $EUID -ne 0 ]] || die "Run this as your normal user, not root; it uses sudo when needed."
   [[ $(uname -m) == x86_64 ]] || die "Only x86_64 is supported."
@@ -317,15 +330,7 @@ main() {
     smu_access_help
   fi
 
-  if tdpctl detect; then
-    say "Starting tdpd"
-    sudo systemctl enable tdpd.service
-    sudo systemctl restart tdpd.service
-  else
-    warn "This CPU is not supported by default, so tdpd was not started."
-    warn "To try anyway, set force = true under [advanced] in $CONFIG, then run:"
-    warn "  sudo systemctl enable --now tdpd.service"
-  fi
+  start_service_if_supported
 
   case ${XDG_CURRENT_DESKTOP:-} in
   *KDE* | *GNOME* | *XFCE* | *LXQt* | *Cinnamon* | *MATE* | *Budgie*) ;;

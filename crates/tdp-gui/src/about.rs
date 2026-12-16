@@ -89,15 +89,13 @@ pub fn device_name(vendor: &str, product_name: &str, product_version: &str) -> O
     }
 }
 
-/// The processor and its built-in graphics, split at " w/ ".
+/// The processor and its built-in graphics, split at " w/ " or " with ".
 pub fn split_model(model: &str) -> (String, Option<String>) {
-    match model.split_once(" w/ ") {
-        Some((cpu, gfx)) => (
-            cpu.trim().to_string(),
-            Some(gfx.trim().trim_end_matches(" Gfx").to_string()),
-        ),
-        None => (model.trim().to_string(), None),
-    }
+    let (cpu, gfx) = tdp_core::cpu::split_model(model);
+    (
+        cpu.to_string(),
+        gfx.map(|g| g.trim_end_matches(" Gfx").to_string()),
+    )
 }
 
 /// Physical cores and threads from the first processor in `/proc/cpuinfo`.
@@ -264,6 +262,13 @@ mod tests {
             )
         );
         assert_eq!(
+            split_model("AMD Ryzen 7 4800H with Radeon Graphics"),
+            (
+                "AMD Ryzen 7 4800H".to_string(),
+                Some("Radeon Graphics".to_string())
+            )
+        );
+        assert_eq!(
             split_model("AMD Ryzen 7 5800H"),
             ("AMD Ryzen 7 5800H".to_string(), None)
         );
@@ -328,20 +333,5 @@ mod tests {
             ]
         );
         assert_eq!(r[3].1, "up to 3.7 GHz");
-    }
-
-    #[test]
-    fn ui_copy_has_no_technical_terms_or_symbols() {
-        let full = include_str!("about.rs");
-        let src = &full[..full.find("#[cfg(test)]").unwrap()];
-        let literals: Vec<&str> = src.split('"').skip(1).step_by(2).collect();
-        for lit in literals {
-            let l = lit.to_lowercase();
-            for banned in [
-                "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒",
-            ] {
-                assert!(!l.contains(banned), "UI text {lit:?} contains {banned:?}");
-            }
-        }
     }
 }

@@ -6,7 +6,7 @@ use crate::app::{Action, App, Dialog, Loaded, Log, Message, Tab};
 use crate::edit::{self, Field};
 use crate::prefs::ThemePref;
 use crate::widgets::{
-    Gauge, Graph, Icon, axis_max, icon, icon_colored, icon_muted, secondary_text, surfaces,
+    Gauge, Graph, Icon, icon, icon_colored, icon_muted, power_axis_scale, secondary_text, surfaces,
 };
 use iced::widget::{
     Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, radio,
@@ -186,7 +186,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let page = match app.tab {
         Tab::Status => status(app),
         Tab::Profiles => with_config(app, profiles),
-        Tab::Settings => with_config(app, settings),
+        Tab::Settings => settings(app),
         Tab::About => about(app),
     };
     let mut col = column![
@@ -472,9 +472,9 @@ fn readings(app: &App, width: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// The power axis tops out at the chip's boost limit, rounded up.
-fn power_axis(app: &App) -> u32 {
-    axis_max(app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w), 5)
+/// The power axis top and step for the chip's boost limit.
+fn power_axis(app: &App) -> (u32, u32) {
+    power_axis_scale(app.loaded.as_ref().map_or(30, |l| l.env.fast_max_w))
 }
 
 #[expect(clippy::cast_precision_loss, reason = "watts are small")]
@@ -499,7 +499,7 @@ fn status_gauges(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
             "Power usage",
             Gauge {
                 value: st.and(app.power.fresh(now)),
-                max: power_axis(app) as f32,
+                max: power_axis(app).0 as f32,
                 unit: "Watts",
                 decimals: 1,
             },
@@ -533,6 +533,7 @@ fn status_graphs(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
         reason = "a clock of a few GHz, rounded up"
     )]
     let clock_axis = app.max_clock_ghz.unwrap_or(4.0).ceil().max(1.0) as u32;
+    let (power_max, power_step) = power_axis(app);
     let graph = |label, g: Graph| -> Element<'_, Message> {
         card(column![title(label), canvas(g).width(Length::Fill).height(180)].spacing(4))
             .width(Length::Fill)
@@ -558,8 +559,8 @@ fn status_graphs(app: &App, now: Instant) -> [Element<'_, Message>; 4] {
                     vec![]
                 },
                 y_min: 0,
-                y_max: power_axis(app),
-                step: 5,
+                y_max: power_max,
+                step: power_step,
                 unit: "W",
             },
         ),
@@ -767,13 +768,12 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
     (low, low_at)
 }
 
-fn settings<'a>(app: &'a App, _loaded: &'a Loaded, cfg: &'a Config) -> Element<'a, Message> {
-    responsive(move |size| scrollable(settings_rows(app, cfg, size.width < SETTINGS_NARROW)).into())
+fn settings(app: &App) -> Element<'_, Message> {
+    responsive(move |size| scrollable(settings_rows(app, size.width < SETTINGS_NARROW)).into())
         .into()
 }
 
-fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a, Message> {
-    let d = &cfg.daemon;
+fn settings_rows<'a>(app: &'a App, narrow: bool) -> Element<'a, Message> {
     let field = |label: &'static str, control: Element<'a, Message>| -> Element<'a, Message> {
         if narrow {
             column![text(label), control]
@@ -804,49 +804,47 @@ fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a,
         seg("Dark", ThemePref::Dark)
     ]
     .spacing(6);
-    let ac = pick(profile_opts(cfg), profile_opt(&d.ac_profile), |o| {
-        Message::SetAc(o.value)
-    });
-    let battery = pick(profile_opts(cfg), profile_opt(&d.battery_profile), |o| {
-        Message::SetBattery(o.value)
-    });
-    let (low, low_at) = low_battery(cfg);
-    let secs_opt = |n: u64| Opt {
-        value: n,
-        label: format!("{n} s"),
-    };
-    let reapply = pick(
-        edit::choices_with(&edit::REAPPLY_CHOICES, d.reapply_interval_secs)
-            .into_iter()
-            .map(secs_opt)
-            .collect(),
-        secs_opt(d.reapply_interval_secs),
-        |o| Message::SetReapply(o.value),
-    );
-    let default_mode = row![
-        radio(
-            "Auto",
-            Mode::Auto,
-            Some(d.default_mode),
-            Message::SetDefaultMode
-        ),
-        radio(
-            "Manual",
-            Mode::Manual,
-            Some(d.default_mode),
-            Message::SetDefaultMode
-        )
-    ]
-    .spacing(16);
-    column![
-        section(
-            title("General"),
-            vec![
-                field("Theme", theme.into()),
-                field("Mode at startup", default_mode.into()),
-            ]
-        ),
-        section(
+    let mut general = vec![field("Theme", theme.into())];
+    let mut power_card = None;
+    if let Some(cfg) = app.config() {
+        let d = &cfg.daemon;
+        let default_mode = row![
+            radio(
+                "Auto",
+                Mode::Auto,
+                Some(d.default_mode),
+                Message::SetDefaultMode
+            ),
+            radio(
+                "Manual",
+                Mode::Manual,
+                Some(d.default_mode),
+                Message::SetDefaultMode
+            )
+        ]
+        .spacing(16);
+        general.push(field("Mode at startup", default_mode.into()));
+
+        let ac = pick(profile_opts(cfg), profile_opt(&d.ac_profile), |o| {
+            Message::SetAc(o.value)
+        });
+        let battery = pick(profile_opts(cfg), profile_opt(&d.battery_profile), |o| {
+            Message::SetBattery(o.value)
+        });
+        let (low, low_at) = low_battery(cfg);
+        let secs_opt = |n: u64| Opt {
+            value: n,
+            label: format!("{n} s"),
+        };
+        let reapply = pick(
+            edit::choices_with(&edit::REAPPLY_CHOICES, d.reapply_interval_secs)
+                .into_iter()
+                .map(secs_opt)
+                .collect(),
+            secs_opt(d.reapply_interval_secs),
+            |o| Message::SetReapply(o.value),
+        );
+        power_card = Some(section(
             title("Power source"),
             vec![
                 field("Plugged in", ac),
@@ -854,12 +852,29 @@ fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a,
                 field("Low battery", low),
                 field("Low battery level", low_at),
                 field("Reapply every", reapply),
-            ]
-        ),
-        action_cards(app, narrow),
-    ]
-    .spacing(12)
-    .into()
+            ],
+        ));
+    } else if let Err(e) = &app.loaded {
+        power_card = Some(
+            card(
+                column![
+                    text(e.as_str()),
+                    button("Reload")
+                        .style(secondary_button)
+                        .on_press(Message::Reload)
+                ]
+                .spacing(12),
+            )
+            .width(Length::Fill)
+            .into(),
+        );
+    }
+    let mut cols = vec![section(title("General"), general)];
+    if let Some(c) = power_card {
+        cols.push(c);
+    }
+    cols.push(action_cards(app, narrow));
+    Column::with_children(cols).spacing(12).into()
 }
 
 /// Device details, then credits, as label and value rows.
@@ -982,7 +997,10 @@ fn action_cards(app: &App, narrow: bool) -> Element<'_, Message> {
                         Icon::ResetArrow,
                         "Reset all settings",
                         true,
-                        on(Message::ConfirmReset)
+                        app.loaded
+                            .is_ok()
+                            .then(|| on(Message::ConfirmReset))
+                            .flatten()
                     ),
                 ],
                 narrow
@@ -1063,15 +1081,23 @@ mod tests {
 
     #[test]
     fn ui_copy_has_no_technical_terms_or_symbols() {
-        let full = include_str!("view.rs");
-        let src = &full[..full.find("#[cfg(test)]").unwrap()];
-        let literals: Vec<&str> = src.split('"').skip(1).step_by(2).collect();
-        for lit in literals {
-            let l = lit.to_lowercase();
-            for banned in [
-                "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒",
-            ] {
-                assert!(!l.contains(banned), "UI text {lit:?} contains {banned:?}");
+        for (name, full) in [
+            ("view.rs", include_str!("view.rs")),
+            ("actions.rs", include_str!("actions.rs")),
+            ("about.rs", include_str!("about.rs")),
+        ] {
+            let src = &full[..full.find("#[cfg(test)]").unwrap()];
+            let literals: Vec<&str> = src.split('"').skip(1).step_by(2).collect();
+            for lit in literals {
+                let l = lit.to_lowercase();
+                for banned in [
+                    "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒",
+                ] {
+                    assert!(
+                        !l.contains(banned),
+                        "{name} UI text {lit:?} contains {banned:?}"
+                    );
+                }
             }
         }
     }

@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tdp_core::apply::{ApplyError, ApplyInput, MAX_APPLY_INPUT_BYTES, check};
 use tdp_core::cpu::CpuClass;
 use tdp_core::ipc::{Request, Response, call};
@@ -52,20 +53,31 @@ pub fn run(
 /// Replaces `path` with `text` so readers see the old or the new file, never
 /// a partial one, even after a crash.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(
+        ".tmp.{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = Path::new(&tmp_name);
     let mut f = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o644)
         .open(tmp)?;
-    // mode() only applies to new files; a leftover tmp file keeps its mode.
-    f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    fs::rename(tmp, path)?;
+    let res = (|| -> io::Result<()> {
+        // mode() respects umask; ensure 0644 explicitly.
+        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(tmp, path)
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(tmp);
+        return Err(e);
+    }
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -116,7 +128,7 @@ mod tests {
         );
         assert!(matches!(got, Ok(Applied::DaemonDown(_))), "{got:?}");
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), new);
-        assert!(!dir.join("config.toml.tmp").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let mode = std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644);
         std::fs::remove_dir_all(dir).unwrap();

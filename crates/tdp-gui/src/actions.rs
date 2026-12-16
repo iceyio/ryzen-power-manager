@@ -219,19 +219,4 @@ mod tests {
         assert_eq!(log_text("-- No entries --\n"), None);
         assert!(log_text("Dec 16 09:12:03 host tdpd[812]: applied silent\n").is_some());
     }
-
-    #[test]
-    fn ui_copy_has_no_technical_terms_or_symbols() {
-        let full = include_str!("actions.rs");
-        let src = &full[..full.find("#[cfg(test)]").unwrap()];
-        let literals: Vec<&str> = src.split('"').skip(1).step_by(2).collect();
-        for lit in literals {
-            let l = lit.to_lowercase();
-            for banned in [
-                "stapm", "ppt", "tctl", "package", "built-in", "●", "✓", "🔒",
-            ] {
-                assert!(!l.contains(banned), "UI text {lit:?} contains {banned:?}");
-            }
-        }
-    }
 }

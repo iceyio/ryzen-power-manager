@@ -22,6 +22,20 @@ pub fn axis_max(value: u32, step: u32) -> u32 {
     value.div_ceil(step) * step
 }
 
+/// Axis top and tick spacing for a power limit so the plot has ~5–7 labels.
+pub fn power_axis_scale(fast_max_w: u32) -> (u32, u32) {
+    let step = if fast_max_w > 100 {
+        25
+    } else if fast_max_w > 60 {
+        15
+    } else if fast_max_w > 35 {
+        10
+    } else {
+        5
+    };
+    (axis_max(fast_max_w, step), step)
+}
+
 pub fn ticks(min: u32, max: u32, step: u32) -> Vec<u32> {
     (min..=max).step_by(step as usize).collect()
 }
@@ -543,6 +557,10 @@ mod tests {
             (axis_max(30, 5), axis_max(54, 5), axis_max(75, 5)),
             (30, 55, 75)
         );
+        assert_eq!(power_axis_scale(30), (30, 5));
+        assert_eq!(power_axis_scale(54), (60, 10));
+        assert_eq!(power_axis_scale(75), (75, 15));
+        assert_eq!(power_axis_scale(120), (125, 25));
         assert_eq!(ticks(20, 100, 20), vec![20, 40, 60, 80, 100]);
         assert_eq!(
             (

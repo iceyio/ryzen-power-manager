@@ -21,7 +21,8 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&mut self, prog: &str, args: &[&str]) -> std::io::Result<(bool, String)> {
-        let out = Command::new(prog).args(args).output()?;
+        // Force English output so `step()`'s tolerate strings match on any locale.
+        let out = Command::new(prog).args(args).env("LC_ALL", "C").output()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Ok((out.status.success(), text.trim().to_owned()))
@@ -124,6 +125,10 @@ pub fn repair(
             line = "saved the broken config as config.toml.broken and wrote the defaults".into();
         }
         let text = replacement(old, class);
+        if let Some(dir) = cfg_path.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
+        }
         write_atomic(&cfg_path, &text)
             .with_context(|| format!("cannot write {}", cfg_path.display()))?;
         done.push(line);
@@ -385,6 +390,20 @@ mod tests {
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), "not toml");
         assert!(!p.at("/etc/ryzen-tdp-manager/config.toml.broken").exists());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn repair_creates_missing_config_directory() {
+        let p = root("missing-dir", None, "tdp:x:964:isaiah\n");
+        std::fs::remove_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
+        let mut r = FakeRunner::default();
+        let lines = repair(&p, Ok("isaiah"), CpuClass::U, &mut r).unwrap();
+        assert_eq!(
+            lines,
+            ["wrote the default config", "restarted tdpd.service"]
+        );
+        assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), DEFAULT_CONFIG_TOML);
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 
