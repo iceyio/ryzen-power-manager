@@ -122,7 +122,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let show_info = matches!(request, Request::Status { .. });
     match ipc::call(&cli.socket, &request)? {
         Response::Error { message } => bail!(message),
-        Response::History { .. } => bail!("unexpected reply from the daemon"),
+        Response::History { .. } | Response::Snapshot { .. } => {
+            bail!("unexpected reply from the daemon")
+        }
         Response::Profiles { profiles } => {
             if cli.json {
                 print_json(&profiles);

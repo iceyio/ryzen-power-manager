@@ -125,49 +125,182 @@ pub enum RunError {
     Timeout(std::time::Duration),
 }
 
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd, RawFd};
+    // SAFETY: `pidfd_open` takes a PID and flags (0); returning `-1` on failure is safe.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::c_uint::from(pid), 0 as libc::c_uint) };
+    if fd >= 0 {
+        // SAFETY: `pidfd_open` returned a valid, newly opened file descriptor.
+        Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as RawFd) })
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_pidfd(_pid: u32) -> Option<std::os::fd::OwnedFd> {
+    None
+}
+
+fn set_nonblocking(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is a valid open file descriptor.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is valid and `flags | O_NONBLOCK` is a valid status flag mask.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn drain_pipe<R: std::io::Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>) {
+    let mut chunk = [0u8; 4096];
+    loop {
+        let Some(p) = pipe.as_mut() else { return };
+        match p.read(&mut chunk) {
+            Ok(0) => {
+                *pipe = None;
+                return;
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+            Err(_) => {
+                *pipe = None;
+                return;
+            }
+        }
+    }
+}
+
+fn remaining_poll_ms(deadline: std::time::Instant) -> Option<libc::c_int> {
+    let now = std::time::Instant::now();
+    if now >= deadline {
+        return None;
+    }
+    let rem = deadline.duration_since(now);
+    let ms = i32::try_from(rem.as_millis()).unwrap_or(i32::MAX);
+    Some(ms.max(1))
+}
+
+fn kill_and_reap_async(mut child: std::process::Child, timeout: std::time::Duration) -> RunError {
+    let _ = child.kill();
+    // Reap in the background: a process stuck in the kernel may not
+    // exit right away, and the caller must not wait for it.
+    std::thread::spawn(move || child.wait());
+    RunError::Timeout(timeout)
+}
+
 /// Runs `cmd` with stdin closed and stdout/stderr captured, killing it after
 /// `timeout`. A non-zero exit is not an error; check `Output::status`.
 pub fn output_with_timeout(
     cmd: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, RunError> {
-    use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::process::Stdio;
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    // Drain both pipes on threads so a chatty child cannot block on a full pipe.
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let out_thread = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err_thread = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let pidfd = open_pidfd(child.id());
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(p) = stdout_pipe.as_ref() {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+    if let Some(p) = stderr_pipe.as_ref() {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     let deadline = std::time::Instant::now() + timeout;
+    let mut backoff = std::time::Duration::from_millis(1);
+
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        let Some(timeout_ms) = remaining_poll_ms(deadline) else {
+            return Err(kill_and_reap_async(child, timeout));
+        };
+
+        if stdout_pipe.is_none() && stderr_pipe.is_none() && pidfd.is_none() {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return Err(kill_and_reap_async(child, timeout));
+            };
+            std::thread::sleep(backoff.min(rem));
+            backoff = (backoff * 2).min(std::time::Duration::from_millis(20));
+            continue;
         }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            // Reap in the background: a process stuck in the kernel may not
-            // exit right away, and the caller must not wait for it.
-            std::thread::spawn(move || child.wait());
-            return Err(RunError::Timeout(timeout));
+
+        let mut pfds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 3];
+        let mut nfds = 0usize;
+        let out_idx = stdout_pipe.as_ref().map(|p| {
+            let idx = nfds;
+            pfds[idx].fd = p.as_raw_fd();
+            nfds += 1;
+            idx
+        });
+        let err_idx = stderr_pipe.as_ref().map(|p| {
+            let idx = nfds;
+            pfds[idx].fd = p.as_raw_fd();
+            nfds += 1;
+            idx
+        });
+        let pid_idx = pidfd.as_ref().map(|p| {
+            let idx = nfds;
+            pfds[idx].fd = p.as_raw_fd();
+            nfds += 1;
+            idx
+        });
+
+        // SAFETY: `pfds` holds `nfds <= 3` valid descriptors and `poll` writes only within `nfds`.
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err.into());
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        if rc == 0 {
+            return Err(kill_and_reap_async(child, timeout));
+        }
+
+        if let Some(idx) = out_idx {
+            if pfds[idx].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                drain_pipe(&mut stdout_pipe, &mut stdout);
+            }
+        }
+        if let Some(idx) = err_idx {
+            if pfds[idx].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                drain_pipe(&mut stderr_pipe, &mut stderr);
+            }
+        }
+        if let Some(idx) = pid_idx {
+            if pfds[idx].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                let status = child.wait()?;
+                drain_pipe(&mut stdout_pipe, &mut stdout);
+                drain_pipe(&mut stderr_pipe, &mut stderr);
+                break status;
+            }
+        }
     };
+
     Ok(std::process::Output {
         status,
-        stdout: out_thread.join().unwrap_or_default(),
-        stderr: err_thread.join().unwrap_or_default(),
+        stdout,
+        stderr,
     })
 }
 
@@ -202,6 +335,35 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, RunError::Io(_)), "{err}");
+    }
+
+    #[test]
+    fn output_with_timeout_has_no_polling_delay() {
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            let out = output_with_timeout(
+                &mut std::process::Command::new("true"),
+                std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+            assert!(out.status.success());
+        }
+        assert!(start.elapsed() < std::time::Duration::from_millis(150));
+    }
+
+    #[test]
+    fn output_with_timeout_drains_large_stdout_and_stderr() {
+        let out = output_with_timeout(
+            std::process::Command::new("sh").args([
+                "-c",
+                "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2",
+            ]),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 128 * 1024);
+        assert_eq!(out.stderr.len(), 128 * 1024);
     }
 
     #[test]

@@ -100,52 +100,83 @@ pub fn find_amd_gpu(drm_root: &Path) -> Option<PathBuf> {
     candidates.into_iter().next().map(|(_, _, dev)| dev)
 }
 
-/// AMD GPU busy percentage (0–100) from `device/gpu_busy_percent`.
-pub fn read_gpu_usage(device: &Path) -> Option<f32> {
-    let pct: u32 = std::fs::read_to_string(device.join("gpu_busy_percent"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+/// AMD GPU busy percentage (0–100) from a `gpu_busy_percent` sysfs file.
+pub fn read_gpu_usage_from(path: &Path) -> Option<f32> {
+    let pct: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
     #[expect(clippy::cast_precision_loss, reason = "percentages are 0..=100")]
     Some(pct.min(100) as f32)
+}
+
+/// AMD GPU busy percentage (0–100) from `device/gpu_busy_percent`.
+pub fn read_gpu_usage(device: &Path) -> Option<f32> {
+    read_gpu_usage_from(&device.join("gpu_busy_percent"))
+}
+
+/// Cached sysfs source for the AMD GPU shader clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuClockSource {
+    HwmonFreq(PathBuf),
+    DpmSclk(PathBuf),
+}
+
+/// Locates the AMD GPU shader clock file once (`hwmon/hwmon*/freq1_input`,
+/// preferring `freq1_label == "sclk"`, else `pp_dpm_sclk`).
+pub fn find_gpu_clock_source(device: &Path) -> Option<GpuClockSource> {
+    if let Some(path) = find_gpu_clock_hwmon(&device.join("hwmon")) {
+        return Some(GpuClockSource::HwmonFreq(path));
+    }
+    let dpm = device.join("pp_dpm_sclk");
+    dpm.exists().then_some(GpuClockSource::DpmSclk(dpm))
+}
+
+/// Reads AMD GPU shader clock in GHz from a previously located [`GpuClockSource`].
+pub fn read_gpu_clock_from(source: &GpuClockSource) -> Option<f32> {
+    match source {
+        GpuClockSource::HwmonFreq(path) => read_gpu_clock_hwmon_file(path),
+        GpuClockSource::DpmSclk(path) => read_gpu_clock_dpm(path),
+    }
 }
 
 /// AMD GPU shader clock in GHz from `hwmon/hwmon*/freq1_input` (preferring
 /// `freq1_label == "sclk"`) or falling back to the active `*` line in
 /// `pp_dpm_sclk`.
 pub fn read_gpu_clock_ghz(device: &Path) -> Option<f32> {
-    if let Some(ghz) = read_gpu_clock_hwmon(&device.join("hwmon")) {
-        return Some(ghz);
-    }
-    read_gpu_clock_dpm(&device.join("pp_dpm_sclk"))
+    let source = find_gpu_clock_source(device)?;
+    read_gpu_clock_from(&source)
 }
 
-fn read_gpu_clock_hwmon(hwmon_dir: &Path) -> Option<f32> {
-    let mut fallback: Option<u64> = None;
-    let mut sclk_hz: Option<u64> = None;
+fn find_gpu_clock_hwmon(hwmon_dir: &Path) -> Option<PathBuf> {
+    let mut fallback: Option<PathBuf> = None;
     for entry in std::fs::read_dir(hwmon_dir).ok()?.flatten() {
         let dir = entry.path();
-        let Ok(raw) = std::fs::read_to_string(dir.join("freq1_input")) else {
+        let freq = dir.join("freq1_input");
+        let Ok(raw) = std::fs::read_to_string(&freq) else {
             continue;
         };
-        let Ok(hz) = raw.trim().parse::<u64>() else {
+        if raw.trim().parse::<u64>().is_err() {
             continue;
-        };
+        }
         let is_sclk = std::fs::read_to_string(dir.join("freq1_label"))
             .ok()
             .as_deref()
             .map(str::trim)
             == Some("sclk");
         if is_sclk {
-            sclk_hz = Some(hz);
-            break;
+            return Some(freq);
         }
         if fallback.is_none() {
-            fallback = Some(hz);
+            fallback = Some(freq);
         }
     }
-    let hz = sclk_hz.or(fallback)?;
+    fallback
+}
+
+fn read_gpu_clock_hwmon_file(path: &Path) -> Option<f32> {
+    let hz = std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
@@ -175,8 +206,8 @@ fn read_gpu_clock_dpm(path: &Path) -> Option<f32> {
     None
 }
 
-/// GHz values of `cpuN/cpufreq/<file>` (kHz) for every CPU under `cpu_root`.
-fn cpufreq_ghz(cpu_root: &Path, file: &str) -> Vec<f32> {
+/// Discovers `cpuN/cpufreq/<file>` paths under `cpu_root`.
+fn cpufreq_paths(cpu_root: &Path, file: &str) -> Vec<PathBuf> {
     let Ok(dir) = std::fs::read_dir(cpu_root) else {
         return Vec::new();
     };
@@ -187,29 +218,50 @@ fn cpufreq_ghz(cpu_root: &Path, file: &str) -> Vec<f32> {
             name.strip_prefix("cpu")
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         })
-        .filter_map(|e| {
-            let khz: u32 = std::fs::read_to_string(e.path().join("cpufreq").join(file))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
-            #[expect(clippy::cast_precision_loss, reason = "clocks are far below 2^24 kHz")]
-            Some(khz as f32 / 1_000_000.0)
-        })
+        .map(|e| e.path().join("cpufreq").join(file))
         .collect()
+}
+
+/// Discovers `cpuN/cpufreq/scaling_cur_freq` paths once for repeated clock reads.
+pub fn find_cpu_freq_paths(cpu_root: &Path) -> Vec<PathBuf> {
+    cpufreq_paths(cpu_root, "scaling_cur_freq")
+}
+
+/// Mean current clock in GHz across pre-discovered `scaling_cur_freq` paths.
+pub fn read_clock_ghz_from(paths: &[PathBuf]) -> Option<f32> {
+    let mut sum = 0.0_f32;
+    let mut count = 0_u32;
+    for path in paths {
+        let Some(khz) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        #[expect(clippy::cast_precision_loss, reason = "clocks are far below 2^24 kHz")]
+        {
+            sum += khz as f32 / 1_000_000.0;
+        }
+        count += 1;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "CPU counts are small")]
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// The mean current clock of all CPUs, in GHz.
 pub fn read_clock_ghz(cpu_root: &Path) -> Option<f32> {
-    let all = cpufreq_ghz(cpu_root, "scaling_cur_freq");
-    #[expect(clippy::cast_precision_loss, reason = "CPU counts are small")]
-    (!all.is_empty()).then(|| all.iter().sum::<f32>() / all.len() as f32)
+    read_clock_ghz_from(&find_cpu_freq_paths(cpu_root))
 }
 
 /// The highest clock any CPU can reach, in GHz.
 pub fn max_clock_ghz(cpu_root: &Path) -> Option<f32> {
-    cpufreq_ghz(cpu_root, "cpuinfo_max_freq")
+    cpufreq_paths(cpu_root, "cpuinfo_max_freq")
         .into_iter()
+        .filter_map(|p| {
+            let khz: u32 = std::fs::read_to_string(p).ok()?.trim().parse().ok()?;
+            #[expect(clippy::cast_precision_loss, reason = "clocks are far below 2^24 kHz")]
+            Some(khz as f32 / 1_000_000.0)
+        })
         .reduce(f32::max)
 }
 
@@ -220,23 +272,38 @@ pub struct CpuTimes {
     pub total: u64,
 }
 
+/// Reads only the aggregate `cpu ` line from `/proc/stat` without reading the
+/// rest of the file.
+pub fn read_proc_stat_cpu_times(path: &Path) -> Option<CpuTimes> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    while reader.read_line(&mut line).ok()? > 0 {
+        if line.starts_with("cpu ") {
+            return read_cpu_times(&line);
+        }
+        line.clear();
+    }
+    None
+}
+
 /// Parses `/proc/stat`'s text. Idle includes iowait; total is user, nice,
 /// system, idle, iowait, irq, softirq and steal.
 pub fn read_cpu_times(proc_stat: &str) -> Option<CpuTimes> {
     let line = proc_stat.lines().find(|l| l.starts_with("cpu "))?;
-    let f: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .take(8)
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    if f.len() < 5 {
+    let mut f = [0_u64; 8];
+    let mut count = 0_usize;
+    for tok in line.split_whitespace().skip(1).take(8) {
+        f[count] = tok.parse().ok()?;
+        count += 1;
+    }
+    if count < 5 {
         return None;
     }
     Some(CpuTimes {
         idle: f[3] + f[4],
-        total: f.iter().sum(),
+        total: f[..count].iter().sum(),
     })
 }
 
@@ -558,5 +625,50 @@ mod tests {
         fs::remove_dir_all(dev.join("hwmon")).unwrap();
         assert!((read_gpu_clock_ghz(&dev).unwrap() - 0.7).abs() < 1e-4);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_sensor_paths_and_proc_stat_first_line() {
+        let root = cpu_root(
+            "cached-paths",
+            &[
+                ("cpu0/cpufreq/scaling_cur_freq", "2200000\n"),
+                ("cpu1/cpufreq/scaling_cur_freq", "2800000\n"),
+            ],
+        );
+        let paths = find_cpu_freq_paths(&root);
+        assert_eq!(paths.len(), 2);
+        assert_eq!(read_clock_ghz_from(&paths), Some(2.5));
+        fs::remove_dir_all(root).unwrap();
+
+        let drm = drm_root(
+            "cached-gpu",
+            &[
+                ("card1/device/gpu_busy_percent", "45\n"),
+                ("card1/device/hwmon/hwmon4/freq1_input", "1200000000\n"),
+                ("card1/device/hwmon/hwmon4/freq1_label", "sclk\n"),
+            ],
+        );
+        let dev = drm.join("card1/device");
+        assert_eq!(read_gpu_usage_from(&dev.join("gpu_busy_percent")), Some(45.0));
+        let src = find_gpu_clock_source(&dev).unwrap();
+        assert!(matches!(src, GpuClockSource::HwmonFreq(_)));
+        assert!((read_gpu_clock_from(&src).unwrap() - 1.2).abs() < 1e-4);
+        fs::remove_dir_all(drm).unwrap();
+
+        let stat_path = std::env::temp_dir().join(format!("tdp-core-stat-{}", std::process::id()));
+        fs::write(
+            &stat_path,
+            "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4 5 6 7 8\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_proc_stat_cpu_times(&stat_path),
+            Some(CpuTimes {
+                idle: 850,
+                total: 1000
+            })
+        );
+        fs::remove_file(stat_path).unwrap();
     }
 }

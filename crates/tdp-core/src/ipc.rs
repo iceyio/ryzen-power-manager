@@ -41,6 +41,8 @@ pub enum Request {
     Reload,
     /// The last five minutes of temperature and power usage readings.
     History,
+    /// Persistent stream of tray state snapshots pushed whenever state changes.
+    Subscribe,
 }
 
 // One reply per request; boxing Status would only add noise at every match.
@@ -50,6 +52,10 @@ pub enum Request {
 pub enum Response {
     Status(Status),
     Profiles {
+        profiles: Vec<ProfileSummary>,
+    },
+    Snapshot {
+        status: Box<Status>,
         profiles: Vec<ProfileSummary>,
     },
     Error {
@@ -302,11 +308,30 @@ mod tests {
             (Request::Auto, r#"{"cmd":"auto"}"#),
             (Request::Reapply, r#"{"cmd":"reapply"}"#),
             (Request::Reload, r#"{"cmd":"reload"}"#),
+            (Request::Subscribe, r#"{"cmd":"subscribe"}"#),
         ];
         for (req, json) in cases {
             assert_eq!(serde_json::to_string(&req).unwrap(), json);
             assert_eq!(serde_json::from_str::<Request>(json).unwrap(), req);
         }
+    }
+
+    #[test]
+    fn snapshot_response_round_trips() {
+        let resp = Response::Snapshot {
+            status: Box::new(sample_status()),
+            profiles: vec![ProfileSummary {
+                name: "turbo".into(),
+                stapm_w: 25,
+                slow_w: 25,
+                fast_w: 30,
+                temp_c: 90,
+                active: true,
+            }],
+        };
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(json.contains(r#""type":"snapshot""#), "{json}");
+        assert_eq!(serde_json::from_str::<Response>(&json).unwrap(), resp);
     }
 
     #[test]

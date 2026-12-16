@@ -3,6 +3,9 @@
 # $FAKE_RYZENADJ_LOG and prints a small power table for --info. Applies fail
 # while the file $FAKE_RYZENADJ_LOG.fail exists.
 if [ "$1" = "--info" ]; then
+  if [ -n "${FAKE_RYZENADJ_INFO_LOG:-}" ]; then
+    echo "--info" >>"$FAKE_RYZENADJ_INFO_LOG"
+  fi
   cat <<'EOF'
 CPU Family: Picasso
 |        Name         |   Value   |     Parameter      |

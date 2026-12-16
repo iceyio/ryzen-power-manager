@@ -8,11 +8,14 @@ use icons::tray_pixmaps;
 use ksni::MenuItem;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{Disposition, RadioGroup, RadioItem, StandardItem};
-use std::path::PathBuf;
+use std::io::{self, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-use tdp_core::ipc::{self, ProfileSummary, Request, Response, Status};
+use tdp_core::ipc::{self, ClientError, ProfileSummary, Request, Response, Status};
 use tdp_core::mode::Mode;
 
 const POLL: Duration = Duration::from_secs(5);
@@ -85,6 +88,8 @@ struct TdpTray {
     action_seq: Arc<AtomicU64>,
     /// True while `error` is set, so the poll loop knows when an error needs expiring.
     has_error: Arc<AtomicBool>,
+    /// Wakes the error-expiry thread when a transient error is recorded.
+    error_notify: Option<Sender<()>>,
     /// tdp-gui next to this binary, when installed.
     gui: Option<PathBuf>,
 }
@@ -93,6 +98,11 @@ impl TdpTray {
     fn set_error(&mut self, msg: Option<String>) {
         self.error_at = msg.as_ref().map(|_| Instant::now());
         self.has_error.store(msg.is_some(), Ordering::Release);
+        if msg.is_some() {
+            if let Some(tx) = &self.error_notify {
+                let _ = tx.send(());
+            }
+        }
         self.error = msg;
     }
 
@@ -101,7 +111,20 @@ impl TdpTray {
         match ipc::call(&self.socket, req) {
             Ok(Response::Status(status)) => {
                 self.set_error(None);
-                self.view = View::fetch_profiles(&self.socket, status);
+                match &mut self.view {
+                    View::Running {
+                        status: cur,
+                        profiles,
+                    } if !profiles.is_empty() => {
+                        for p in profiles.iter_mut() {
+                            p.active = p.name == status.active_profile;
+                        }
+                        **cur = status;
+                    }
+                    _ => {
+                        self.view = View::fetch_profiles(&self.socket, status);
+                    }
+                }
             }
             Ok(Response::Error { message }) => {
                 log::warn!("{req:?} failed: {message}");
@@ -138,6 +161,10 @@ impl TdpTray {
             return;
         }
         self.view = view;
+        self.expire_error(now);
+    }
+
+    fn expire_error(&mut self, now: Instant) {
         if self
             .error_at
             .is_some_and(|at| now.duration_since(at) >= ERROR_TTL)
@@ -513,6 +540,119 @@ fn should_push_poll(
     seq != last_seq || view != last_view || has_error
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SubscribeOutcome {
+    Unsupported,
+    Disconnected(String),
+    Closed,
+}
+
+fn connect_error(socket: &Path, err: io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            ClientError::NotRunning(socket.to_owned()).to_string()
+        }
+        io::ErrorKind::PermissionDenied => {
+            ClientError::PermissionDenied(socket.to_owned()).to_string()
+        }
+        _ => ClientError::Io(err).to_string(),
+    }
+}
+
+fn subscribe_session(
+    socket: &Path,
+    action_seq: &AtomicU64,
+    has_error: &AtomicBool,
+    last_seq: &mut u64,
+    last_view: &mut View,
+    push: &mut impl FnMut(u64, View) -> bool,
+) -> SubscribeOutcome {
+    let stream = match UnixStream::connect(socket) {
+        Ok(s) => s,
+        Err(e) => return SubscribeOutcome::Disconnected(connect_error(socket, e)),
+    };
+    if let Err(e) = stream.set_write_timeout(Some(Duration::from_secs(5))) {
+        return SubscribeOutcome::Disconnected(e.to_string());
+    }
+    if let Err(e) = ipc::write_message(&mut &stream, &Request::Subscribe) {
+        return SubscribeOutcome::Disconnected(e.to_string());
+    }
+    if let Err(e) = stream.set_read_timeout(None) {
+        return SubscribeOutcome::Disconnected(e.to_string());
+    }
+
+    let mut reader = BufReader::new(&stream);
+    loop {
+        match ipc::read_message::<Response>(&mut reader) {
+            Ok(Some(Response::Snapshot { status, profiles })) => {
+                let seq = action_seq.load(Ordering::Acquire);
+                let view = View::Running { status, profiles };
+                if should_push_poll(
+                    seq,
+                    *last_seq,
+                    &view,
+                    last_view,
+                    has_error.load(Ordering::Acquire),
+                ) {
+                    let next_view = view.clone();
+                    if !push(seq, view) {
+                        return SubscribeOutcome::Closed;
+                    }
+                    *last_seq = seq;
+                    *last_view = next_view;
+                }
+            }
+            Ok(Some(Response::Error { message })) if message.starts_with("bad request") => {
+                return SubscribeOutcome::Unsupported;
+            }
+            Ok(Some(Response::Error { message })) => {
+                return SubscribeOutcome::Disconnected(message);
+            }
+            Ok(Some(_)) => {
+                return SubscribeOutcome::Disconnected("unexpected reply from daemon".into());
+            }
+            Ok(None) => return SubscribeOutcome::Disconnected(ClientError::Closed.to_string()),
+            Err(e) => return SubscribeOutcome::Disconnected(e.to_string()),
+        }
+    }
+}
+
+fn legacy_poll_loop(
+    socket: &Path,
+    handle: &ksni::blocking::Handle<TdpTray>,
+    action_seq: &AtomicU64,
+    has_error: &AtomicBool,
+    mut last_seq: u64,
+    mut last_view: View,
+) {
+    loop {
+        std::thread::sleep(POLL);
+        let seq = action_seq.load(Ordering::Acquire);
+        let view = View::fetch(socket);
+        if action_seq.load(Ordering::Acquire) != seq {
+            continue;
+        }
+        if !should_push_poll(
+            seq,
+            last_seq,
+            &view,
+            &last_view,
+            has_error.load(Ordering::Acquire),
+        ) {
+            continue;
+        }
+        let next_view = view.clone();
+        if handle
+            .update(|t| t.apply_poll(seq, view, Instant::now()))
+            .is_none()
+        {
+            break;
+        }
+        last_seq = seq;
+        last_view = next_view;
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
@@ -533,6 +673,7 @@ fn main() {
     };
     let action_seq = Arc::new(AtomicU64::new(0));
     let has_error = Arc::new(AtomicBool::new(false));
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
     let initial_view = View::fetch(&args.socket);
     let mut last_view = initial_view.clone();
     let mut last_seq = 0;
@@ -543,6 +684,7 @@ fn main() {
         error_at: None,
         action_seq: Arc::clone(&action_seq),
         has_error: Arc::clone(&has_error),
+        error_notify: Some(err_tx),
         gui: std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.join("tdp-gui")))
@@ -557,29 +699,62 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let err_handle = handle.clone();
+    std::thread::spawn(move || {
+        while err_rx.recv().is_ok() {
+            while err_rx.recv_timeout(ERROR_TTL).is_ok() {}
+            if err_handle.update(|t| t.expire_error(Instant::now())).is_none() {
+                break;
+            }
+        }
+    });
     loop {
-        std::thread::sleep(POLL);
-        let seq = action_seq.load(Ordering::Acquire);
-        let view = View::fetch(&args.socket);
-        if action_seq.load(Ordering::Acquire) != seq {
-            continue;
-        }
-        if !should_push_poll(
-            seq,
-            last_seq,
-            &view,
-            &last_view,
-            has_error.load(Ordering::Acquire),
+        let mut push = |seq: u64, view: View| {
+            handle
+                .update(|t| t.apply_poll(seq, view, Instant::now()))
+                .is_some()
+        };
+        match subscribe_session(
+            &args.socket,
+            &action_seq,
+            &has_error,
+            &mut last_seq,
+            &mut last_view,
+            &mut push,
         ) {
-            continue;
+            SubscribeOutcome::Closed => break,
+            SubscribeOutcome::Unsupported => {
+                log::info!("daemon does not support subscribe; falling back to polling");
+                legacy_poll_loop(
+                    &args.socket,
+                    &handle,
+                    &action_seq,
+                    &has_error,
+                    last_seq,
+                    last_view,
+                );
+                break;
+            }
+            SubscribeOutcome::Disconnected(msg) => {
+                let view = View::Unavailable(msg);
+                let seq = action_seq.load(Ordering::Acquire);
+                if should_push_poll(
+                    seq,
+                    last_seq,
+                    &view,
+                    &last_view,
+                    has_error.load(Ordering::Acquire),
+                ) {
+                    let next_view = view.clone();
+                    if !push(seq, view) {
+                        break;
+                    }
+                    last_seq = seq;
+                    last_view = next_view;
+                }
+                std::thread::sleep(POLL);
+            }
         }
-        let next_view = view.clone();
-        let updated = handle.update(|t| t.apply_poll(seq, view, Instant::now()));
-        if updated.is_none() {
-            break;
-        }
-        last_seq = seq;
-        last_view = next_view;
     }
 }
 
@@ -668,6 +843,7 @@ mod tests {
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
             has_error: Arc::new(AtomicBool::new(false)),
+            error_notify: None,
             gui: None,
         }
     }
@@ -737,7 +913,7 @@ mod tests {
 
         let (req_tx, req_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
+            for stream in listener.incoming().take(1) {
                 let stream = stream.unwrap();
                 let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
                 req_tx.send(req.clone()).unwrap();
@@ -748,9 +924,6 @@ mod tests {
                         s.active_profile = profile;
                         Response::Status(s)
                     }
-                    Request::List => Response::Profiles {
-                        profiles: sample_profiles(),
-                    },
                     other => panic!("unexpected request: {other:?}"),
                 };
                 write_message(&mut &stream, &resp).unwrap();
@@ -769,6 +942,7 @@ mod tests {
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
             has_error: Arc::new(AtomicBool::new(false)),
+            error_notify: None,
             gui: None,
         };
 
@@ -904,7 +1078,7 @@ mod tests {
 
         let (req_tx, req_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(4) {
+            for stream in listener.incoming().take(2) {
                 let stream = stream.unwrap();
                 let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
                 req_tx.send(req.clone()).unwrap();
@@ -920,9 +1094,6 @@ mod tests {
                         s.mode = Mode::Auto;
                         Response::Status(s)
                     }
-                    Request::List => Response::Profiles {
-                        profiles: sample_profiles(),
-                    },
                     other => panic!("unexpected request: {other:?}"),
                 };
                 write_message(&mut &stream, &resp).unwrap();
@@ -939,6 +1110,7 @@ mod tests {
             error_at: None,
             action_seq: Arc::new(AtomicU64::new(0)),
             has_error: Arc::new(AtomicBool::new(false)),
+            error_notify: None,
             gui: None,
         };
 
@@ -972,9 +1144,7 @@ mod tests {
                 Request::Set {
                     profile: "silent".into()
                 },
-                Request::List,
                 Request::Auto,
-                Request::List,
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -1040,6 +1210,7 @@ mod tests {
             error_at: None,
             action_seq: Arc::clone(&action_seq),
             has_error: Arc::new(AtomicBool::new(false)),
+            error_notify: None,
             gui: None,
         };
         let silent_view = View::Running {
@@ -1067,6 +1238,7 @@ mod tests {
             error_at: Some(t0),
             action_seq: Arc::new(AtomicU64::new(0)),
             has_error: Arc::new(AtomicBool::new(true)),
+            error_notify: None,
             gui: None,
         };
         let view = tray.view.clone();
@@ -1131,6 +1303,7 @@ mod tests {
             error_at: Some(Instant::now()),
             action_seq: Arc::new(AtomicU64::new(0)),
             has_error: Arc::new(AtomicBool::new(true)),
+            error_notify: None,
             gui: None,
         };
 
@@ -1173,5 +1346,127 @@ mod tests {
         assert!(should_push_poll(0, 0, &b, &a, false));
         assert!(should_push_poll(1, 0, &a, &a, false));
         assert!(should_push_poll(0, 0, &a, &a, true));
+    }
+
+    #[test]
+    fn subscribe_receives_snapshots_and_detects_disconnect() {
+        use std::os::unix::net::UnixListener;
+        use tdp_core::ipc::{read_message, write_message};
+
+        let dir = std::env::temp_dir().join(format!("tdp-tray-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tdpd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let stream = listener.incoming().next().unwrap().unwrap();
+            let req: Request = read_message(&mut BufReader::new(&stream)).unwrap().unwrap();
+            assert_eq!(req, Request::Subscribe);
+
+            let s1 = sample_status();
+            write_message(
+                &mut &stream,
+                &Response::Snapshot {
+                    status: Box::new(s1),
+                    profiles: sample_profiles(),
+                },
+            )
+            .unwrap();
+
+            let mut s2 = sample_status();
+            s2.mode = Mode::Manual;
+            s2.active_profile = "turbo".into();
+            write_message(
+                &mut &stream,
+                &Response::Snapshot {
+                    status: Box::new(s2),
+                    profiles: sample_profiles(),
+                },
+            )
+            .unwrap();
+        });
+
+        let action_seq = AtomicU64::new(0);
+        let has_error = AtomicBool::new(false);
+        let mut last_seq = 0;
+        let mut last_view = View::Unavailable("init".into());
+        let mut seen = Vec::new();
+        let outcome = subscribe_session(
+            &sock,
+            &action_seq,
+            &has_error,
+            &mut last_seq,
+            &mut last_view,
+            &mut |_, view| {
+                seen.push(view.summary());
+                true
+            },
+        );
+        server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec!["silent (auto, battery)", "turbo (manual, battery)"]
+        );
+        assert!(matches!(outcome, SubscribeOutcome::Disconnected(_)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn subscribe_falls_back_on_bad_request() {
+        use std::os::unix::net::UnixListener;
+        use tdp_core::ipc::write_message;
+
+        let dir = std::env::temp_dir().join(format!("tdp-tray-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("tdpd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let stream = listener.incoming().next().unwrap().unwrap();
+            write_message(
+                &mut &stream,
+                &Response::Error {
+                    message: "bad request: unknown variant `subscribe`".into(),
+                },
+            )
+            .unwrap();
+        });
+
+        let action_seq = AtomicU64::new(0);
+        let has_error = AtomicBool::new(false);
+        let mut last_seq = 0;
+        let mut last_view = View::Unavailable("init".into());
+        let outcome = subscribe_session(
+            &sock,
+            &action_seq,
+            &has_error,
+            &mut last_seq,
+            &mut last_view,
+            &mut |_, _| true,
+        );
+        server.join().unwrap();
+        assert_eq!(outcome, SubscribeOutcome::Unsupported);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expire_error_clears_after_ttl() {
+        let t0 = Instant::now();
+        let mut tray = tray_with(View::Running {
+            status: Box::new(sample_status()),
+            profiles: vec![],
+        });
+        tray.set_error(Some("boom".into()));
+        tray.error_at = Some(t0);
+
+        tray.expire_error(t0 + Duration::from_secs(5));
+        assert_eq!(tray.error.as_deref(), Some("boom"));
+        assert!(tray.has_error.load(Ordering::Acquire));
+
+        tray.expire_error(t0 + ERROR_TTL);
+        assert_eq!(tray.error, None);
+        assert!(!tray.has_error.load(Ordering::Acquire));
     }
 }

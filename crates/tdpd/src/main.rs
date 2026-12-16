@@ -8,11 +8,12 @@ mod state;
 use anyhow::Context;
 use clap::Parser;
 use daemon::{Daemon, Host, Sample};
-use std::path::PathBuf;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tdp_core::access::{self, PowerAccess};
 use tdp_core::backend::{Backend, DryRun, Ryzenadj};
+use tdp_core::ipc::{Request, Response};
 use tdp_core::{cpu, locks};
 use tdp_core::{power, resume, sensors};
 
@@ -82,6 +83,61 @@ fn main() {
     }
 }
 
+struct SensorReader {
+    k10temp: Option<PathBuf>,
+    cpu_freqs: Vec<PathBuf>,
+    gpu_busy: Option<PathBuf>,
+    gpu_clock: Option<sensors::GpuClockSource>,
+    prev_times: Option<sensors::CpuTimes>,
+}
+
+impl SensorReader {
+    fn new(sys_root: &Path) -> Self {
+        let amd_gpu = sensors::find_amd_gpu(&sys_root.join("sys/class/drm"));
+        let k10temp = sensors::find_k10temp(Path::new(sensors::HWMON_ROOT));
+        if k10temp.is_none() {
+            log::info!("no k10temp sensor; temperature history comes from ryzenadj");
+        }
+        Self {
+            k10temp,
+            cpu_freqs: sensors::find_cpu_freq_paths(Path::new(sensors::CPU_ROOT)),
+            gpu_busy: amd_gpu.as_ref().map(|d| d.join("gpu_busy_percent")),
+            gpu_clock: amd_gpu.as_deref().and_then(sensors::find_gpu_clock_source),
+            prev_times: None,
+        }
+    }
+
+    fn read(&mut self, battery_w: Option<f32>) -> Sample {
+        let times = sensors::read_proc_stat_cpu_times(Path::new(sensors::PROC_STAT));
+        let usage_pct = match (self.prev_times, times) {
+            (Some(p), Some(c)) => sensors::usage_percent(p, c),
+            _ => None,
+        };
+        self.prev_times = times;
+        Sample {
+            temp_c: self.k10temp.as_deref().and_then(sensors::read_temp_c),
+            clock_ghz: sensors::read_clock_ghz_from(&self.cpu_freqs),
+            usage_pct,
+            gpu_usage_pct: self.gpu_busy.as_deref().and_then(sensors::read_gpu_usage_from),
+            gpu_clock_ghz: self.gpu_clock.as_ref().and_then(sensors::read_gpu_clock_from),
+            battery_w,
+        }
+    }
+
+    fn reset_usage(&mut self) {
+        self.prev_times = None;
+    }
+}
+
+fn broadcast(subscribers: &mut Vec<Sender<Response>>, daemon: &mut Daemon, now: Instant) {
+    if subscribers.is_empty() {
+        return;
+    }
+    if let Some(snap) = daemon.take_tray_update(now) {
+        subscribers.retain(|tx| tx.send(snap.clone()).is_ok());
+    }
+}
+
 fn run(args: Args) -> anyhow::Result<()> {
     let cpu = tdp_core::cpu::detect().context("cannot read /proc/cpuinfo")?;
     log::info!("CPU: {} [{}]", cpu.model, cpu.class);
@@ -93,7 +149,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     } else {
         Box::new(Ryzenadj::new(&args.ryzenadj))
     };
-    let amd_gpu = sensors::find_amd_gpu(&args.sys_root.join("sys/class/drm"));
+    let mut sensor_reader = SensorReader::new(&args.sys_root);
     let mut daemon = Daemon::new(
         args.config,
         args.state_dir.join("state.json"),
@@ -112,47 +168,53 @@ fn run(args: Args) -> anyhow::Result<()> {
     server::spawn(listener, jobs_tx);
     log::info!("listening on {}", args.socket.display());
 
-    let ac = || power::ac_online(&args.power_supply_dir);
-    let battery = || power::battery_percent(&args.power_supply_dir);
-    let k10temp = sensors::find_k10temp(std::path::Path::new(sensors::HWMON_ROOT));
-    if k10temp.is_none() {
-        log::info!("no k10temp sensor; temperature history comes from ryzenadj");
-    }
-    let cpu_times = || {
-        std::fs::read_to_string(sensors::PROC_STAT)
-            .ok()
-            .and_then(|s| sensors::read_cpu_times(&s))
-    };
-    let mut prev_times = cpu_times();
-    daemon.start(Instant::now(), ac(), battery(), resume::suspended_time());
+    let mut subscribers: Vec<Sender<Response>> = Vec::new();
+    let initial_power = power::read_power(&args.power_supply_dir, daemon.has_low_battery_rule(), false);
+    daemon.start(
+        Instant::now(),
+        initial_power.on_ac,
+        initial_power.battery_percent,
+        resume::suspended_time(),
+    );
     let mut next_tick = Instant::now() + TICK;
     loop {
         match jobs.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
-            Ok((req, reply)) => {
-                let _ = reply.send(daemon.handle(req, Instant::now()));
+            Ok(server::Job::Subscribe(tx)) => {
+                let now = Instant::now();
+                if tx.send(daemon.snapshot(now)).is_ok() {
+                    subscribers.push(tx);
+                }
+            }
+            Ok(server::Job::Request(req, reply)) => {
+                let now = Instant::now();
+                if matches!(req, Request::History) && !daemon.sampling_active(now) {
+                    daemon.activate_history(now);
+                    let bw = power::read_power(&args.power_supply_dir, false, true).battery_draw_w;
+                    let sample = sensor_reader.read(bw);
+                    daemon.sample(now, sample);
+                }
+                let _ = reply.send(daemon.handle(req, now));
+                broadcast(&mut subscribers, &mut daemon, now);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("socket thread stopped"),
         }
         if Instant::now() >= next_tick {
-            daemon.tick(Instant::now(), ac(), battery(), resume::suspended_time());
-            let times = cpu_times();
-            let usage = match (prev_times, times) {
-                (Some(p), Some(c)) => sensors::usage_percent(p, c),
-                _ => None,
-            };
-            prev_times = times;
-            daemon.sample(
-                Instant::now(),
-                Sample {
-                    temp_c: k10temp.as_deref().and_then(sensors::read_temp_c),
-                    clock_ghz: sensors::read_clock_ghz(std::path::Path::new(sensors::CPU_ROOT)),
-                    usage_pct: usage,
-                    gpu_usage_pct: amd_gpu.as_deref().and_then(sensors::read_gpu_usage),
-                    gpu_clock_ghz: amd_gpu.as_deref().and_then(sensors::read_gpu_clock_ghz),
-                    battery_w: power::battery_draw_w(&args.power_supply_dir),
-                },
+            let now = Instant::now();
+            let sampling = daemon.sampling_active(now);
+            let pwr = power::read_power(
+                &args.power_supply_dir,
+                daemon.has_low_battery_rule(),
+                sampling,
             );
+            daemon.tick(now, pwr.on_ac, pwr.battery_percent, resume::suspended_time());
+            broadcast(&mut subscribers, &mut daemon, now);
+            if sampling {
+                let sample = sensor_reader.read(pwr.battery_draw_w);
+                daemon.sample(now, sample);
+            } else {
+                sensor_reader.reset_usage();
+            }
             next_tick = Instant::now() + TICK;
         }
     }

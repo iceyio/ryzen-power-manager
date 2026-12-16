@@ -651,9 +651,7 @@ impl App {
         }
         if !self.daemon_cpu_history {
             // Read every second, so the first usage delta is ready after one tick.
-            let times = std::fs::read_to_string(monitor::PROC_STAT)
-                .ok()
-                .and_then(|s| monitor::read_cpu_times(&s));
+            let times = monitor::read_proc_stat_cpu_times(Path::new(monitor::PROC_STAT));
             let usage = self
                 .prev_times
                 .zip(times)

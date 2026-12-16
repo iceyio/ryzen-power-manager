@@ -10,10 +10,10 @@ use tdp_core::access::PowerAccess;
 use tdp_core::backend::{Backend, BackendError};
 use tdp_core::config::Config;
 use tdp_core::cpu::Cpu;
-use tdp_core::cpufreq::{self, Setting};
+use tdp_core::cpufreq::{self, CpuCaps, Setting};
 use tdp_core::ipc::{ApplyRecord, Capabilities, ProfileSummary, Request, Response, Status};
 use tdp_core::locks;
-use tdp_core::mode::{LOW_BATTERY_HYSTERESIS, ModeState};
+use tdp_core::mode::{LOW_BATTERY_HYSTERESIS, Mode, ModeState};
 use tdp_core::resume::ResumeDetector;
 use tdp_core::ryzenadj::{
     Feature, Info, build_args, encode_undervolt, extra_args, supports, undervolt_reset_arg,
@@ -41,6 +41,8 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
 const LIMITS_ONLY: &[&str] = &["periodic", "retry", "resume follow-up"];
 /// How often power usage is read for the GUI's graph (runs `ryzenadj --info`).
 const POWER_SAMPLE_INTERVAL: Duration = INFO_CACHE;
+/// How long sensor and power sampling stays active after a `Request::History`.
+pub const HISTORY_LEASE: Duration = Duration::from_secs(15);
 /// Five minutes of temperature at one sample per 2 s tick.
 const TEMP_HISTORY: usize = 150;
 /// Five minutes of power usage at one sample every 5 s.
@@ -73,6 +75,21 @@ pub trait Host: Send {
     fn dgpu(&self) -> bool;
 }
 
+/// Tray-visible subset of daemon state, used to skip redundant push updates
+/// on silent periodic reapplies.
+#[derive(Clone, PartialEq, Eq)]
+struct TrayKey {
+    mode: Mode,
+    active_profile: String,
+    on_ac: Option<bool>,
+    apply_pending: bool,
+    last_apply_profile: Option<String>,
+    last_apply_error: Option<String>,
+    last_apply_extra_error: Option<String>,
+    power_access: Option<PowerAccess>,
+    profiles: Vec<ProfileSummary>,
+}
+
 // Independent flags, each its own piece of daemon state.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Daemon {
@@ -80,6 +97,7 @@ pub struct Daemon {
     state_path: PathBuf,
     cfg: Config,
     cpu: Cpu,
+    cpu_caps: CpuCaps,
     state: ModeState,
     /// Kept in state.json with the mode; see `state::Saved`.
     stock_governor: Option<String>,
@@ -120,6 +138,8 @@ pub struct Daemon {
     gpu_clock: Option<(Instant, f32)>,
     battery_w_history: History,
     last_power_sample: Option<Instant>,
+    history_until: Option<Instant>,
+    last_tray_key: Option<TrayKey>,
 }
 
 impl Daemon {
@@ -146,11 +166,13 @@ impl Daemon {
         if st.reconcile(&cfg) {
             log::warn!("saved profile no longer exists; switching to auto mode");
         }
+        let cpu_caps = cpufreq::read_caps(host.root());
         Ok(Self {
             config_path,
             state_path,
             cfg,
             cpu,
+            cpu_caps,
             state: st,
             stock_governor: saved.stock_governor,
             stock_power_mode: saved.stock_power_mode,
@@ -182,6 +204,8 @@ impl Daemon {
             gpu_clock: None,
             battery_w_history: History::new(BATTERY_HISTORY),
             last_power_sample: None,
+            history_until: None,
+            last_tray_key: None,
         })
     }
 
@@ -193,6 +217,7 @@ impl Daemon {
         battery: Option<u8>,
         suspended: Duration,
     ) {
+        self.cpu_caps = cpufreq::read_caps(self.host.root());
         self.on_ac = on_ac;
         self.low_battery = self.is_low_battery(battery);
         self.resume.observe(suspended);
@@ -279,10 +304,28 @@ impl Daemon {
         self.apply(reason, now);
     }
 
-    /// Records readings for the GUI's graphs, so they survive closing the
-    /// window. `temp_c` comes from k10temp; without it the temperature is
-    /// taken from ryzenadj's info table along with power usage.
+    /// Keeps sensor and power sampling active until `now + HISTORY_LEASE`.
+    pub fn activate_history(&mut self, now: Instant) {
+        self.history_until = Some(now + HISTORY_LEASE);
+    }
+
+    /// Whether a history consumer recently requested samples.
+    pub fn sampling_active(&self, now: Instant) -> bool {
+        self.history_until.is_some_and(|until| now < until)
+    }
+
+    /// Whether auto mode needs battery charge readings on battery.
+    pub fn has_low_battery_rule(&self) -> bool {
+        self.cfg.daemon.low_battery_percent.is_some()
+    }
+
+    /// Records readings for the GUI's graphs while the history lease is active.
+    /// `temp_c` comes from k10temp; without it the temperature is taken from
+    /// ryzenadj's info table along with power usage.
     pub fn sample(&mut self, now: Instant, s: Sample) {
+        if !self.sampling_active(now) {
+            return;
+        }
         if let Some(t) = s.temp_c {
             self.temp_history.push(now, t);
         }
@@ -348,6 +391,7 @@ impl Daemon {
                 Response::Status(self.status(false, now))
             }
             Request::History => {
+                self.activate_history(now);
                 let gpu_clock_ghz = self
                     .gpu_clock
                     .filter(|(at, _)| now.saturating_duration_since(*at) <= sensors::MAX_AGE)
@@ -362,9 +406,11 @@ impl Daemon {
                     battery_w: self.battery_w_history.points(now),
                 }
             }
+            Request::Subscribe => self.snapshot(now),
             Request::Reload => match load_config(&self.config_path, &self.cpu) {
                 Ok(cfg) => {
                     self.cfg = cfg;
+                    self.cpu_caps = cpufreq::read_caps(self.host.root());
                     let mut st = self.state.clone();
                     if st.reconcile(&self.cfg) {
                         log::warn!("pinned profile was removed; switching to auto mode");
@@ -643,7 +689,7 @@ impl Daemon {
         // An unknown family supports nothing.
         let fam = self.family.as_deref().unwrap_or("");
         Capabilities {
-            cpu: cpufreq::read_caps(self.host.root()),
+            cpu: self.cpu_caps.clone(),
             gfx_clock: supports(fam, Feature::GfxClock),
             undervolt: self.cfg.advanced.allow_undervolt
                 && supports(fam, Feature::Undervolt)
@@ -651,6 +697,46 @@ impl Daemon {
             skin_temp: supports(fam, Feature::SkinTemp),
             apu_power: self.host.dgpu() && supports(fam, Feature::ApuPower),
         }
+    }
+
+    fn tray_key(&self) -> TrayKey {
+        TrayKey {
+            mode: self.state.mode,
+            active_profile: self.target().to_string(),
+            on_ac: self.on_ac,
+            apply_pending: self.pending_apply.is_some(),
+            last_apply_profile: self.last_apply.as_ref().map(|a| a.profile.clone()),
+            last_apply_error: self.last_apply.as_ref().and_then(|a| a.error.clone()),
+            last_apply_extra_error: self
+                .last_apply
+                .as_ref()
+                .and_then(|a| a.extra_error.clone()),
+            power_access: self.power_access,
+            profiles: self.profiles(),
+        }
+    }
+
+    /// Full tray state snapshot, updating the baseline for [`Daemon::take_tray_update`].
+    pub fn snapshot(&mut self, now: Instant) -> Response {
+        let key = self.tray_key();
+        self.last_tray_key = Some(key);
+        Response::Snapshot {
+            status: Box::new(self.status(false, now)),
+            profiles: self.profiles(),
+        }
+    }
+
+    /// Returns a new [`Response::Snapshot`] only when tray-visible state changed.
+    pub fn take_tray_update(&mut self, now: Instant) -> Option<Response> {
+        let key = self.tray_key();
+        if self.last_tray_key.as_ref() == Some(&key) {
+            return None;
+        }
+        self.last_tray_key = Some(key);
+        Some(Response::Snapshot {
+            status: Box::new(self.status(false, now)),
+            profiles: self.profiles(),
+        })
     }
 
     fn info(&mut self, now: Instant) -> Result<Info, String> {
@@ -1079,6 +1165,7 @@ mod tests {
         let calls = || env.mock.info_calls.load(Ordering::SeqCst);
         let at = |secs| t0 + Duration::from_secs(secs);
 
+        d.activate_history(t0);
         d.sample(
             t0,
             Sample {
@@ -1543,6 +1630,7 @@ mod tests {
         d.cfg.profiles.get_mut("balanced").unwrap().boost = Some(false);
         let t0 = Instant::now();
         d.start(t0, Some(true), None, S0);
+        d.activate_history(t0);
         d.sample(t0 + Duration::from_secs(6), Sample::default());
         assert_eq!(env.mock.take_all().len(), 0);
         assert_eq!(env.mock.info_calls.load(Ordering::SeqCst), 0);
@@ -1746,5 +1834,129 @@ mod tests {
         assert_eq!(d.last_apply.as_ref().unwrap().reason, "manual");
         assert_eq!(env.sys(gov), "performance");
         assert_eq!(d.resume_followup_at, None);
+    }
+
+    #[test]
+    fn idle_daemon_skips_sampling_and_expires_history_lease() {
+        let env = Env::new("idle-lease");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        env.mock.info_calls.store(0, Ordering::SeqCst);
+        *env.mock.info_text.lock().unwrap() =
+            Some("| SOCKET POWER | 4.5 | |\n| THM VALUE CORE | 61.0 | |\n".into());
+        let calls = || env.mock.info_calls.load(Ordering::SeqCst);
+        let at = |secs| t0 + Duration::from_secs(secs);
+
+        assert!(!d.sampling_active(t0));
+        d.sample(
+            t0,
+            Sample {
+                temp_c: Some(50.0),
+                ..Sample::default()
+            },
+        );
+        assert_eq!(calls(), 0, "idle daemon must not run ryzenadj --info");
+
+        d.handle(Request::History, at(1));
+        assert!(d.sampling_active(at(1)));
+        assert!(d.sampling_active(at(15)));
+        assert!(!d.sampling_active(at(16)));
+
+        d.sample(
+            at(2),
+            Sample {
+                temp_c: Some(51.0),
+                ..Sample::default()
+            },
+        );
+        assert_eq!(calls(), 1);
+
+        d.sample(
+            at(16),
+            Sample {
+                temp_c: Some(52.0),
+                ..Sample::default()
+            },
+        );
+        assert_eq!(calls(), 1, "expired lease skips sampling");
+    }
+
+    #[test]
+    fn tray_updates_skip_unchanged_periodic_reapply() {
+        let env = Env::new("tray-updates");
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        d.start(t0, Some(true), None, S0);
+
+        assert!(matches!(
+            d.snapshot(t0),
+            Response::Snapshot { ref profiles, .. } if profiles.len() == 5
+        ));
+        assert_eq!(d.take_tray_update(t0), None);
+
+        // Silent 60 s periodic reapply keeps the same tray state.
+        d.tick(at(60), Some(true), None, S0);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "periodic");
+        assert_eq!(d.take_tray_update(at(60)), None);
+
+        // AC unplug changes active profile and on_ac.
+        d.tick(at(62), Some(false), None, S0);
+        assert!(matches!(
+            d.take_tray_update(at(62)),
+            Some(Response::Snapshot { status, .. })
+                if status.active_profile == "silent" && status.on_ac == Some(false)
+        ));
+        assert_eq!(d.take_tray_update(at(62)), None);
+
+        // Manual Set updates mode and active profile.
+        d.handle(
+            Request::Set {
+                profile: "turbo".into(),
+            },
+            at(65),
+        );
+        assert!(matches!(
+            d.take_tray_update(at(65)),
+            Some(Response::Snapshot { status, .. })
+                if status.mode == Mode::Manual && status.active_profile == "turbo"
+        ));
+
+        // Failure on retry updates last_apply.error, then recovery clears it.
+        env.mock.fail.store(true, Ordering::SeqCst);
+        d.tick(at(125), Some(false), None, S0);
+        assert!(matches!(
+            d.take_tray_update(at(125)),
+            Some(Response::Snapshot { status, .. })
+                if status.last_apply.as_ref().and_then(|a| a.error.as_ref()).is_some()
+        ));
+    }
+
+    #[test]
+    fn cpu_caps_cached_until_reload() {
+        let env = Env::new("caps-cache");
+        let p0 = env.host.root.join("sys/devices/system/cpu/cpufreq/policy0");
+        std::fs::write(p0.join("scaling_driver"), "amd-pstate-epp\n").unwrap();
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+
+        let s = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(s.capabilities.cpu.driver.as_deref(), Some("amd-pstate-epp"));
+
+        std::fs::write(p0.join("scaling_driver"), "acpi-cpufreq\n").unwrap();
+        let cached = status(d.handle(Request::Status { info: false }, t0));
+        assert_eq!(
+            cached.capabilities.cpu.driver.as_deref(),
+            Some("amd-pstate-epp"),
+            "Status uses cached CpuCaps"
+        );
+
+        let reloaded = status(d.handle(Request::Reload, t0 + Duration::from_secs(3)));
+        assert_eq!(
+            reloaded.capabilities.cpu.driver.as_deref(),
+            Some("acpi-cpufreq")
+        );
     }
 }

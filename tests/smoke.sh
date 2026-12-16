@@ -19,7 +19,8 @@ cleanup() {
 trap cleanup EXIT
 
 export FAKE_RYZENADJ_LOG=$work/ryzenadj.log
-touch "$FAKE_RYZENADJ_LOG"
+export FAKE_RYZENADJ_INFO_LOG=$work/ryzenadj-info.log
+touch "$FAKE_RYZENADJ_LOG" "$FAKE_RYZENADJ_INFO_LOG"
 sock=$work/tdpd.sock
 mkdir -p "$work/power/AC" "$work/root/proc"
 echo Mains >"$work/power/AC/type"
@@ -78,6 +79,13 @@ grep -q "daemon not running" <<<"$out" || fail "unclear error: $out"
 echo "== startup applies the AC profile"
 start_daemon
 wait_last "$BALANCED"
+
+echo "== idle daemon runs zero periodic --info calls"
+info_after_start=$(wc -l <"$FAKE_RYZENADJ_INFO_LOG")
+((info_after_start <= 1)) || fail "unexpected --info calls on startup: $info_after_start"
+sleep 6
+info_after_idle=$(wc -l <"$FAKE_RYZENADJ_INFO_LOG")
+((info_after_idle == info_after_start)) || fail "idle daemon spawned ryzenadj --info ($info_after_start -> $info_after_idle)"
 
 echo "== set pins a profile"
 ctl set turbo >/dev/null
