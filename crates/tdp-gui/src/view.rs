@@ -1,5 +1,6 @@
-//! The window's three tabs, laid out after mockup v9.
+//! The window's four tabs, laid out after mockups v9 and v12.
 
+use crate::about;
 use crate::actions::{check_label, state_label};
 use crate::app::{Action, App, Dialog, Loaded, Log, Message, Tab};
 use crate::edit::{self, Field};
@@ -186,6 +187,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Tab::Status => status(app),
         Tab::Profiles => with_config(app, profiles),
         Tab::Settings => with_config(app, settings),
+        Tab::About => about(app),
     };
     let mut col = column![
         tab_bar(app.tab),
@@ -327,7 +329,8 @@ fn tab_bar(active: Tab) -> Element<'static, Message> {
     row![
         tab("Status", Tab::Status),
         tab("Profiles", Tab::Profiles),
-        tab("Settings", Tab::Settings)
+        tab("Settings", Tab::Settings),
+        tab("About", Tab::About)
     ]
     .spacing(4)
     .padding([0, 16])
@@ -359,7 +362,7 @@ fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
             ],
         ));
     }
-    if app.tab == Tab::Status || (!app.is_dirty() && app.notice.is_none()) {
+    if matches!(app.tab, Tab::Status | Tab::About) || (!app.is_dirty() && app.notice.is_none()) {
         return None;
     }
     let left = app
@@ -856,6 +859,42 @@ fn settings_rows<'a>(app: &'a App, cfg: &'a Config, narrow: bool) -> Element<'a,
         action_cards(app, narrow),
     ]
     .spacing(12)
+    .into()
+}
+
+/// Device details, then credits, as label and value rows.
+fn about(app: &App) -> Element<'_, Message> {
+    let field =
+        |label: &'static str, value: Element<'static, Message>| -> Element<'static, Message> {
+            row![text(label).width(160), value]
+                .spacing(12)
+                .padding([12, 0])
+                .align_y(Alignment::Center)
+                .into()
+        };
+    let device = app
+        .about
+        .iter()
+        .map(|(l, v)| field(l, text(v.clone()).into()))
+        .collect();
+    let source = button(text(about::SOURCE_LABEL).style(|t: &Theme| text::Style {
+        color: Some(t.palette().primary),
+    }))
+    .padding(0)
+    .style(button::text)
+    .on_press(Message::OpenSource);
+    let mut credits: Vec<Element<'_, Message>> = about::CREDITS
+        .iter()
+        .map(|(l, v)| field(l, text(*v).into()))
+        .collect();
+    credits.push(field("Source", source.into()));
+    scrollable(
+        column![
+            section(Column::new(), device),
+            section(title("Credits"), credits)
+        ]
+        .spacing(12),
+    )
     .into()
 }
 

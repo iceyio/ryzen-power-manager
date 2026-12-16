@@ -26,6 +26,7 @@ pub enum Tab {
     Status,
     Profiles,
     Settings,
+    About,
 }
 
 /// The config file as last read from disk.
@@ -62,6 +63,8 @@ pub struct App {
     pub usage: History,
     /// The CPU's top clock in GHz, the clock gauge's maximum.
     pub max_clock_ghz: Option<f32>,
+    /// The About tab's label and value rows.
+    pub about: Vec<(&'static str, String)>,
     pub notice: Option<String>,
     pub saving: bool,
     pub confirm_close: bool,
@@ -173,6 +176,7 @@ pub enum Message {
     Fix,
     CloseDialog,
     ServiceState(&'static str),
+    OpenSource,
 }
 
 /// The daemon request a mode control sends.
@@ -260,6 +264,13 @@ fn ask_daemon(req: Request, reply: fn(Result<Status, String>) -> Message) -> Tas
     Task::perform(off_thread(move || daemon(&req)), reply)
 }
 
+/// Best effort: without a browser handler there is nothing to report.
+fn open_source() {
+    let _ = std::process::Command::new("xdg-open")
+        .arg(crate::about::SOURCE_URL)
+        .spawn();
+}
+
 fn hex([r, g, b]: [u8; 3]) -> Color {
     Color::from_rgb8(r, g, b)
 }
@@ -299,6 +310,7 @@ impl App {
             clock: History::new(monitor::CLOCK_SAMPLES),
             usage: History::new(monitor::USAGE_SAMPLES),
             max_clock_ghz: monitor::max_clock_ghz(Path::new(monitor::CPU_ROOT)),
+            about: Vec::new(),
             notice: None,
             saving: false,
             confirm_close: false,
@@ -325,20 +337,27 @@ impl App {
     }
 
     pub fn boot() -> (Self, Task<Message>) {
-        let class = tdp_core::cpu::detect().map_or(CpuClass::Unknown, |c| c.class);
+        let cpu = tdp_core::cpu::detect().ok();
+        let class = cpu.as_ref().map_or(CpuClass::Unknown, |c| c.class);
         let prefs_path = prefs::prefs_path(
             std::env::var_os("XDG_CONFIG_HOME").as_deref(),
             std::env::var_os("HOME").as_deref(),
         );
         let k10temp = monitor::find_k10temp(Path::new(monitor::HWMON_ROOT));
         let loaded = load(Path::new(tdp_core::DEFAULT_CONFIG_PATH), class);
-        let app = Self::new(loaded, prefs_path, k10temp, class);
+        let mut app = Self::new(loaded, prefs_path, k10temp, class);
+        app.refresh_about(cpu.as_ref());
         let start = Task::batch([
             system::theme().map(Message::SystemTheme),
             Task::done(Message::StatusTick),
             Task::done(Message::SensorTick),
         ]);
         (app, start)
+    }
+
+    /// Re-reads the About rows; the power range comes from the loaded envelope.
+    fn refresh_about(&mut self, cpu: Option<&tdp_core::cpu::Cpu>) {
+        self.about = crate::about::load(cpu, self.loaded.as_ref().ok().map(|l| &l.env));
     }
 
     /// The draft if there is one, else the loaded config.
@@ -691,13 +710,15 @@ impl App {
             Action::Restart | Action::Redetect | Action::Reset => {
                 self.notice = Some(msg);
                 if a == Action::Redetect && saved {
-                    self.class = tdp_core::cpu::detect().map_or(CpuClass::Unknown, |c| c.class);
+                    let cpu = tdp_core::cpu::detect().ok();
+                    self.class = cpu.as_ref().map_or(CpuClass::Unknown, |c| c.class);
                     if self.is_dirty() {
                         // Keep unsaved edits; only the file and envelope refresh.
                         self.loaded = load(&self.config_path, self.class);
                     } else {
                         self.reload();
                     }
+                    self.refresh_about(cpu.as_ref());
                 }
             }
         }
@@ -826,6 +847,7 @@ impl App {
                 return self.update_action(Message::CloseDialog);
             }
             Message::Escape => self.renaming = None,
+            Message::OpenSource => open_source(),
             m @ (Message::Action(_)
             | Message::ActionDone(..)
             | Message::ShowLogs

@@ -1,5 +1,6 @@
 //! tdp-gui: settings and monitoring window for ryzen-tdp-manager.
 
+mod about;
 mod actions;
 mod app;
 mod edit;
