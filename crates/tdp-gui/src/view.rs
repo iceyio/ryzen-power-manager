@@ -53,7 +53,10 @@ fn profile_opt(name: &str) -> Opt<String> {
 }
 
 fn profile_opts(cfg: &Config) -> Vec<Opt<String>> {
-    cfg.profiles.keys().map(|k| profile_opt(k)).collect()
+    edit::ordered_names(cfg)
+        .into_iter()
+        .map(profile_opt)
+        .collect()
 }
 
 fn muted(theme: &Theme) -> text::Style {
@@ -609,7 +612,9 @@ fn profiles<'a>(app: &'a App, loaded: &'a Loaded, cfg: &'a Config) -> Element<'a
         let header = row![title("Profiles"), space::horizontal(), new]
             .align_y(Alignment::Center)
             .padding([4, 4]);
-        let items = cfg.profiles.keys().map(|name| profile_row(app, cfg, name));
+        let items = edit::ordered_names(cfg)
+            .into_iter()
+            .map(|name| profile_row(app, cfg, name));
         let list = card(
             column![
                 header,
@@ -738,8 +743,8 @@ fn low_battery(cfg: &Config) -> (Element<'_, Message>, Element<'_, Message>) {
         label: "Off".into(),
     };
     let low_opts: Vec<Opt<Option<String>>> = std::iter::once(off())
-        .chain(cfg.profiles.keys().map(|k| Opt {
-            value: Some(k.clone()),
+        .chain(edit::ordered_names(cfg).into_iter().map(|k| Opt {
+            value: Some(k.to_string()),
             label: edit::display_name(k),
         }))
         .collect();

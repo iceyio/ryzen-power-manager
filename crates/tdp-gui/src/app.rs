@@ -343,6 +343,7 @@ impl App {
     }
 
     pub fn boot() -> (Self, Task<Message>) {
+        actions::ensure_tray();
         let cpu = tdp_core::cpu::detect().ok();
         let class = cpu.as_ref().map_or(CpuClass::Unknown, |c| c.class);
         let prefs_path = prefs::prefs_path(

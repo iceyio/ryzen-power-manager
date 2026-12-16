@@ -190,7 +190,12 @@ smu_access_help() {
   fi
   if grep -qE '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown 2>/dev/null; then
     warn "Kernel lockdown is on (Secure Boot?), so iomem=relaxed will not help."
-    warn "Install the ryzen_smu kernel module instead (https://github.com/amkillam/ryzen_smu)."
+    if [[ $(package_manager) == pacman ]]; then
+      warn "Install ryzen_smu-dkms-git from the AUR (https://github.com/amkillam/ryzen_smu) and sign it for Secure Boot (e.g. with MOK or sbctl),"
+    else
+      warn "Install the ryzen_smu kernel module (https://github.com/amkillam/ryzen_smu) and sign it for Secure Boot (e.g. with MOK),"
+    fi
+    warn "or disable Secure Boot to use iomem=relaxed."
     return
   fi
   local manual="Add iomem=relaxed to your kernel command line, or install the ryzen_smu kernel module, then reboot."
@@ -322,8 +327,13 @@ main() {
   esac
 
   say "Checking that ryzenadj can reach the SMU"
-  local info
-  info=$(sudo "$(command -v ryzenadj)" --info 2>&1 || true)
+  local ryzenadj info
+  ryzenadj=$(command -v ryzenadj)
+  info=$(sudo "$ryzenadj" --info 2>&1 || true)
+  if ! grep -qi 'STAPM LIMIT' <<<"$info" && [[ ! -d /sys/kernel/ryzen_smu_drv ]] && modinfo ryzen_smu >/dev/null 2>&1; then
+    sudo modprobe ryzen_smu 2>/dev/null || true
+    info=$(sudo "$ryzenadj" --info 2>&1 || true)
+  fi
   if grep -qi 'STAPM LIMIT' <<<"$info"; then
     say "ryzenadj can read the power table."
   else

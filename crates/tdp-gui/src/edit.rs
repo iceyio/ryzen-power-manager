@@ -8,11 +8,36 @@ use tdp_core::envelope::Envelope;
 use tdp_core::validate::is_valid_profile_name;
 
 static BUILTIN: LazyLock<Config> = LazyLock::new(Config::builtin);
+const BUILTIN_ORDER: &[&str] = &["eco", "silent", "balanced", "performance", "turbo"];
 
 /// Profiles shipped in the default config. They can be edited and reset,
 /// but not renamed or deleted.
 pub fn is_builtin(name: &str) -> bool {
     BUILTIN.profiles.contains_key(name)
+}
+
+/// Profile names in display order: built-in tiers first (`eco` to `turbo`),
+/// then custom profiles below (`custom-N` ordered numerically at the end).
+pub fn ordered_names(cfg: &Config) -> Vec<&str> {
+    let mut names: Vec<&str> = BUILTIN_ORDER
+        .iter()
+        .copied()
+        .filter(|name| cfg.profiles.contains_key(*name))
+        .collect();
+    let mut custom: Vec<&str> = cfg
+        .profiles
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !is_builtin(name))
+        .collect();
+    custom.sort_by_key(|s| {
+        let num = s
+            .strip_prefix("custom-")
+            .and_then(|n| n.parse::<u32>().ok());
+        (num, *s)
+    });
+    names.extend(custom);
+    names
 }
 
 /// "balanced" → "Balanced".
@@ -346,5 +371,28 @@ mod tests {
     fn display_names() {
         assert_eq!(display_name("balanced"), "Balanced");
         assert_eq!(display_name("custom-1"), "Custom-1");
+    }
+
+    #[test]
+    fn ordered_names_puts_builtins_by_tier_and_custom_below() {
+        let mut c = cfg();
+        let p = c.profiles["balanced"].clone();
+        for name in ["alpha", "custom-10", "custom-2", "gaming"] {
+            c.profiles.insert(name.into(), p.clone());
+        }
+        assert_eq!(
+            ordered_names(&c),
+            vec![
+                "eco",
+                "silent",
+                "balanced",
+                "performance",
+                "turbo",
+                "alpha",
+                "gaming",
+                "custom-2",
+                "custom-10",
+            ]
+        );
     }
 }

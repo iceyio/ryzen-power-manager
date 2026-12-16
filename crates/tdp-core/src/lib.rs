@@ -14,6 +14,7 @@ pub mod health;
 pub mod ipc;
 pub mod mode;
 pub mod power;
+pub mod process;
 pub mod resume;
 pub mod ryzenadj;
 pub mod sensors;

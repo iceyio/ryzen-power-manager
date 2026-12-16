@@ -136,16 +136,40 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
     }
 }
 
-/// Stops this user's tray icon once the program is uninstalled.
-pub fn stop_tray() {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(meta) = std::fs::metadata("/proc/self") else {
+/// Starts `tdp-tray` if it is installed next to `tdp-gui` and not already running.
+pub fn ensure_tray() {
+    use std::os::unix::process::CommandExt;
+    if tdp_core::process::is_instance_running("tdp-tray") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let uid = meta.uid().to_string();
-    let _ = Command::new("pkill")
-        .args(["-x", "-U", &uid, "tdp-tray"])
-        .status();
+    let Some(tray) = exe.parent().map(|dir| dir.join("tdp-tray")) else {
+        return;
+    };
+    if !tray.is_file() {
+        return;
+    }
+    match Command::new(&tray)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::warn!("cannot start {}: {e}", tray.display()),
+    }
+}
+
+/// Stops this user's tray icon once the program is uninstalled.
+pub fn stop_tray() {
+    tdp_core::process::stop_user_process("tdp-tray");
 }
 
 pub fn check_label(c: Check) -> &'static str {

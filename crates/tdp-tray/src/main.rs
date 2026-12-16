@@ -493,7 +493,10 @@ fn quit() -> MenuItem<TdpTray> {
     StandardItem {
         label: "Quit".into(),
         icon_name: "application-exit".into(),
-        activate: Box::new(|_| std::process::exit(0)),
+        activate: Box::new(|_| {
+            tdp_core::process::stop_user_process("tdp-gui");
+            std::process::exit(0);
+        }),
         ..Default::default()
     }
     .into()
@@ -502,6 +505,21 @@ fn quit() -> MenuItem<TdpTray> {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
+    let _lock = if args.socket == std::path::Path::new(tdp_core::DEFAULT_SOCKET_PATH) {
+        match tdp_core::process::try_lock_instance("tdp-tray") {
+            Ok(Some(file)) => Some(file),
+            Ok(None) => {
+                log::info!("tdp-tray is already running");
+                return;
+            }
+            Err(e) => {
+                log::warn!("cannot acquire tdp-tray lock: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let action_seq = Arc::new(AtomicU64::new(0));
     let tray = TdpTray {
         view: View::fetch(&args.socket),
