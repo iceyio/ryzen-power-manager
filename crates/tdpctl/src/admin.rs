@@ -5,7 +5,7 @@ use crate::apply::write_atomic;
 use anyhow::{Context, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tdp_core::config::{Config, DEFAULT_CONFIG_TOML};
+use tdp_core::config::{Config, DEFAULT_CONFIG_TOML, render};
 use tdp_core::cpu::CpuClass;
 use tdp_core::health::{TDP_GROUP, config_ok, cpu_supported, group_members};
 
@@ -93,7 +93,8 @@ pub fn repair(
 
     let cfg_path = p.at(tdp_core::DEFAULT_CONFIG_PATH);
     let mut config_fixed = false;
-    if cpu_supported(class, Config::load(&cfg_path).ok().as_ref()) && !config_ok(&cfg_path, class) {
+    let old = Config::load(&cfg_path).ok();
+    if cpu_supported(class, old.as_ref()) && !config_ok(&cfg_path, class) {
         let mut line = "wrote the default config".to_owned();
         if cfg_path.exists() {
             let mut broken = cfg_path.as_os_str().to_owned();
@@ -102,7 +103,21 @@ pub fn repair(
                 .with_context(|| format!("cannot move {}", cfg_path.display()))?;
             line = "moved the broken config to config.toml.broken and wrote the defaults".into();
         }
-        write_atomic(&cfg_path, DEFAULT_CONFIG_TOML)
+        // Keep `force` and the envelope overrides, or tdpd would refuse to start.
+        let text = old.map_or_else(
+            || DEFAULT_CONFIG_TOML.to_owned(),
+            |old| {
+                let mut cfg = Config::builtin();
+                cfg.advanced = old.advanced;
+                cfg.envelope = old.envelope;
+                if cfg == Config::builtin() {
+                    DEFAULT_CONFIG_TOML.to_owned()
+                } else {
+                    render(&cfg)
+                }
+            },
+        );
+        write_atomic(&cfg_path, &text)
             .with_context(|| format!("cannot write {}", cfg_path.display()))?;
         done.push(line);
         config_fixed = true;
@@ -307,6 +322,24 @@ mod tests {
         assert_eq!(read(&p, cfg), DEFAULT_CONFIG_TOML);
         // The restart ran after the write, so it saw the new config.
         assert_eq!(r.watch.unwrap().1, DEFAULT_CONFIG_TOML);
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn repair_keeps_force_when_replacing_config() {
+        let old = DEFAULT_CONFIG_TOML
+            .replace("force = false", "force = true")
+            .replacen("temp_c = ", "temp_c = 99 #", 1);
+        let p = root("keep-force", Some(&old), "tdp:x:964:isaiah\n");
+        let cfg = tdp_core::DEFAULT_CONFIG_PATH;
+        assert!(Config::parse(&old).is_ok());
+        assert!(!config_ok(&p.at(cfg), CpuClass::Unknown));
+        let mut r = FakeRunner::default();
+        repair(&p, Some("isaiah"), CpuClass::Unknown, &mut r).unwrap();
+        assert_eq!(read(&p, &format!("{cfg}.broken")), old);
+        let new = Config::load(&p.at(cfg)).unwrap();
+        assert!(new.advanced.force);
+        assert!(tdp_core::validate::validate_for_cpu(&new, CpuClass::Unknown).is_ok());
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 

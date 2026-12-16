@@ -175,7 +175,11 @@ mod tests {
     #[test]
     fn device_name_skips_placeholders() {
         assert_eq!(
-            device_name("System manufacturer", "System Product Name", "System Version"),
+            device_name(
+                "System manufacturer",
+                "System Product Name",
+                "System Version"
+            ),
             None
         );
         assert_eq!(
