@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-17
+
+### Added
+
+- AMD iGPU usage/clock (`amdgpu` sysfs) and discharging battery draw
+  (`power_now` / `current_now × voltage_now`) telemetry in `tdp-core`,
+  recorded in `tdpd`'s `history` reply with local sysfs fallback in `tdp-gui`.
+- Native UI scaling for `tdp-gui` (**Settings → General → Scale**, persisted as
+  `scale` in `~/.config/ryzen-power-manager/gui.toml`, or overridden via
+  `TDP_GUI_SCALE`), resizing the window proportionally.
+
+### Changed
+
+- `tdp-gui`: Redesigned the **Status** tab into a **Paired Domains** layout—
+  combining `Power usage` and `Battery draw` on a shared Watt chart with active
+  limit lines, pairing the 270° CPU clock gauge with `CPU usage` bars and a
+  dual-axis history chart aligned beside the stacked `Temperature` and `iGPU`
+  cards.
+
+### Fixed
+
+- `tdp-gui`: Embedded vertical scrollbars with spacing across all scrollable
+  views so scrollbars no longer float over cards or controls.
+
 ## [2.0.0] - 2026-12-16
 
 ### Added
@@ -235,7 +259,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.1
 [2.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.0
 [1.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v1.0.0
 [0.1.4]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.4
