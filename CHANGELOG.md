@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-17
+
+### Changed
+
+- `tdpd`: Switched telemetry and `ryzenadj --info` power sampling to a 15 s
+  on-demand lease (`Request::History`), eliminating periodic background
+  `ryzenadj --info` spawns and sensor reads when `tdp-gui` is closed.
+- `tdp-core`, `tdpd`, `tdp-gui`: Collapsed three `/sys/class/power_supply`
+  directory walks into a single pass (`power::read_power`), cached static
+  `CpuCaps` and CPU/GPU sensor sysfs paths at startup, and read only the
+  aggregate `cpu ` line of `/proc/stat`.
+- `tdp-core`, `tdpd`, `tdp-tray`: Replaced `tdp-tray`'s 5 s double-connection
+  polling with a persistent `Request::Subscribe` push stream (with automatic
+  polling fallback for older daemons), single-round-trip menu actions, and a
+  bounded reusable worker pool in `tdpd`.
+- `tdp-core`: Replaced helper pipe-drain threads and the 20 ms `try_wait`
+  polling loop in `process::output_with_timeout` with single-threaded
+  non-blocking `poll(2)` + `pidfd_open`.
+
 ## [2.0.3] - 2026-12-17
 
 ### Changed
@@ -292,7 +311,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.3...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.1.0
 [2.0.3]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.3
 [2.0.2]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.2
 [2.0.1]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.1

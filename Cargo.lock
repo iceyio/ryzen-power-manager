@@ -3214,7 +3214,7 @@ dependencies = [
 
 [[package]]
 name = "tdp-core"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "libc",
  "log",
@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "tdp-gui"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "env_logger",
  "iced",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "tdp-tray"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "clap",
  "env_logger",
@@ -3251,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "tdpctl"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "tdpd"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "clap",
