@@ -91,8 +91,12 @@ pub fn read_caps(root: &Path) -> CpuCaps {
         energy_prefs: words(&p0.join("energy_performance_available_preferences")),
         governors: words(&p0.join("scaling_available_governors")),
         boost: root.join(CPUFREQ).join("boost").exists() || p0.join("boost").exists(),
-        clock_mhz: khz_to_mhz(&p0.join("cpuinfo_min_freq"))
-            .zip(khz_to_mhz(&p0.join("cpuinfo_max_freq"))),
+        // amd-pstate lowers cpuinfo_max_freq while boost is off; its own file
+        // keeps the boost clock.
+        clock_mhz: khz_to_mhz(&p0.join("cpuinfo_min_freq")).zip(
+            khz_to_mhz(&p0.join("amd_pstate_max_freq"))
+                .or_else(|| khz_to_mhz(&p0.join("cpuinfo_max_freq"))),
+        ),
     }
 }
 
@@ -416,6 +420,21 @@ mod tests {
                 "400000"
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clock_max_from_amd_pstate_when_present() {
+        // Boost off: cpuinfo_max_freq drops to the base clock.
+        let root = tree(
+            "pstate-max",
+            &[
+                (&format!("{POLICY}0/cpuinfo_max_freq"), "2900000\n"),
+                (&format!("{POLICY}0/amd_pstate_max_freq"), "4700000\n"),
+            ],
+            &[],
+        );
+        assert_eq!(read_caps(&root).clock_mhz, Some((400, 4700)));
         fs::remove_dir_all(root).unwrap();
     }
 
