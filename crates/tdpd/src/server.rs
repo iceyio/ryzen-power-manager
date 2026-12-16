@@ -222,8 +222,13 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(client1.join().unwrap().is_ok());
 
-        // Once the slot is freed, new connections succeed again.
-        assert!(call(&path, &Request::List).is_ok());
+        // Once the slot is freed, new connections succeed again. The slot is
+        // freed after the reply is sent, so client1 can return a little first.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while call(&path, &Request::List).is_err() {
+            assert!(std::time::Instant::now() < deadline, "slot never freed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
