@@ -204,7 +204,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// A dimmed backdrop with the dialog card in the middle. Clicking the
 /// backdrop closes it; the card itself takes its own clicks.
 fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
-    let on = |m: Message| app.busy.is_none().then_some(m);
+    let on = |m: Message| (!app.locked()).then_some(m);
     let btn = |label: String, style: fn(&Theme, button::Status) -> button::Style, m| {
         Element::from(button(text(label)).style(style).on_press_maybe(on(m)))
     };
@@ -374,7 +374,7 @@ fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
                 .into(),
             button("Save")
                 .style(primary_button)
-                .on_press_maybe((!app.saving).then_some(Message::Save))
+                .on_press_maybe((!app.locked()).then_some(Message::Save))
                 .into(),
         ]
     } else {
@@ -893,7 +893,7 @@ fn tiles(items: Vec<Element<'_, Message>>, narrow: bool) -> Element<'_, Message>
 
 /// The Service and Hardware & reset cards.
 fn action_cards(app: &App, narrow: bool) -> Element<'_, Message> {
-    let on = |m: Message| app.busy.is_none().then_some(m);
+    let on = |m: Message| (!app.locked()).then_some(m);
     let service_head = row![
         title("Service"),
         space::horizontal(),

@@ -82,6 +82,9 @@ pub struct App {
     k10temp: Option<PathBuf>,
     /// A pinned profile that was renamed: pin the new name after saving.
     repin: Option<String>,
+    /// Draft, selected profile and repin from before a Reset whose save is
+    /// running; put back if that save does not go through.
+    reset_undo: Option<(Option<Config>, String, Option<String>)>,
     class: CpuClass,
     config_path: PathBuf,
     close_id: Option<window::Id>,
@@ -309,6 +312,7 @@ impl App {
             prefs_path,
             k10temp,
             repin: None,
+            reset_undo: None,
             class,
             config_path: PathBuf::from(tdp_core::DEFAULT_CONFIG_PATH),
             close_id: None,
@@ -510,13 +514,19 @@ impl App {
         }
     }
 
+    /// A save or an action is running; anything that could open a second
+    /// password prompt waits for it.
+    pub fn locked(&self) -> bool {
+        self.busy.is_some() || self.saving
+    }
+
     fn save(&mut self) -> Task<Message> {
+        if self.locked() {
+            return Task::none();
+        }
         let (Ok(loaded), Some(draft)) = (&self.loaded, &self.draft) else {
             return Task::none();
         };
-        if self.saving {
-            return Task::none();
-        }
         if let Err(e) = validate_for_cpu(draft, self.class) {
             self.notice = Some(e.to_string());
             return Task::none();
@@ -530,7 +540,11 @@ impl App {
     fn saved(&mut self, outcome: &SaveOutcome) -> Task<Message> {
         self.saving = false;
         self.notice = Some(save::message(outcome));
+        let undo = self.reset_undo.take();
         if *outcome != SaveOutcome::Saved {
+            if let Some((draft, selected, repin)) = undo {
+                (self.draft, self.selected, self.repin) = (draft, selected, repin);
+            }
             return Task::none();
         }
         let repin = after_save(outcome, self.repin.take());
@@ -585,9 +599,9 @@ impl App {
         }
     }
 
-    /// Opens `d` unless an action is running.
+    /// Opens `d` unless a save or an action is running.
     fn open(&mut self, d: Dialog) {
-        if self.busy.is_none() {
+        if !self.locked() {
             self.dialog = Some(d);
             self.dialog_notice = None;
         }
@@ -623,18 +637,24 @@ impl App {
         let mut cfg = Config::builtin();
         cfg.advanced = loaded.cfg.advanced.clone();
         cfg.envelope = loaded.cfg.envelope.clone();
+        let undo = (self.draft.clone(), self.selected.clone(), self.repin.take());
         if !cfg.profiles.contains_key(&self.selected) {
             self.selected = first_profile(&cfg);
         }
         self.draft = (cfg != loaded.cfg).then_some(cfg);
         self.renaming = None;
-        self.repin = None;
         self.dialog = None;
-        self.save()
+        let task = self.save();
+        if self.saving {
+            self.reset_undo = Some(undo);
+        } else {
+            (self.draft, self.selected, self.repin) = undo;
+        }
+        task
     }
 
     fn start(&mut self, a: Action) -> Task<Message> {
-        if self.busy.is_some() {
+        if self.locked() {
             return Task::none();
         }
         match a {
@@ -689,7 +709,7 @@ impl App {
         match m {
             Message::Action(a) => return self.start(a),
             Message::ActionDone(a, o) => return self.action_done(a, &o),
-            Message::ShowLogs if self.busy.is_none() => {
+            Message::ShowLogs if !self.locked() => {
                 self.open(Dialog::Logs(Log::Loading));
                 return Task::perform(off_thread(actions::read_logs), Message::Logs);
             }
@@ -711,7 +731,7 @@ impl App {
                 }
             }
             Message::Fix => {
-                if self.busy.is_none() && matches!(self.dialog, Some(Dialog::Repair(_))) {
+                if !self.locked() && matches!(self.dialog, Some(Dialog::Repair(_))) {
                     return self.run_admin(Action::Repair, Cmd::Repair);
                 }
             }
@@ -1158,6 +1178,42 @@ mod tests {
         assert_eq!(a.dialog, Some(Dialog::Logs(Log::Loading)));
         send(&mut a, Message::Logs(None));
         assert_eq!(a.dialog, Some(Dialog::Logs(Log::Unavailable)));
+    }
+
+    #[test]
+    fn action_ignored_while_saving() {
+        let mut a = app();
+        a.saving = true;
+        send(&mut a, Message::Action(Action::Restart));
+        assert!(a.busy.is_none());
+        send(&mut a, Message::Action(Action::Repair));
+        assert!(a.dialog.is_none());
+    }
+
+    #[test]
+    fn save_ignored_while_busy() {
+        let mut a = app();
+        send(&mut a, Message::SetReapply(120));
+        a.busy = Some(Action::Restart);
+        send(&mut a, Message::Save);
+        assert!(!a.saving);
+    }
+
+    #[test]
+    fn reset_cancel_restores_edits() {
+        let text =
+            DEFAULT_CONFIG_TOML.replace("reapply_interval_secs = 60", "reapply_interval_secs = 45");
+        let mut a = app_with(&text, "reset-cancel");
+        send(&mut a, Message::New);
+        send(&mut a, Message::SetReapply(120));
+        send(&mut a, Message::Action(Action::Reset));
+        assert!(a.saving, "the reset's save started (its task is dropped)");
+        assert_eq!(a.selected, "balanced");
+        send(&mut a, Message::Saved(SaveOutcome::Cancelled));
+        let draft = a.draft.as_ref().unwrap();
+        assert_eq!(draft.daemon.reapply_interval_secs, 120);
+        assert!(draft.profiles.contains_key("custom-1"));
+        assert_eq!(a.selected, "custom-1");
     }
 
     #[test]
