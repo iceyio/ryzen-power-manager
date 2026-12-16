@@ -6,14 +6,60 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-16
+
+### Added
+
+- Per-profile CPU tuning (`power_mode`, `energy_pref`, `governor`, `boost`,
+  `max_clock_mhz`) via sysfs (`acpi-cpufreq`, `amd-pstate` and ACPI platform
+  profiles), leaving settings managed by other power tools (`TLP`,
+  `power-profiles-daemon`, `tuned`, `auto-cpufreq`, `asusd`, `cpupower`,
+  `system76-power`) alone.
+- Per-profile graphics clock range (`gfx_min_mhz`, `gfx_max_mhz`), surface
+  temperature limit (`skin_temp_c`), APU power limit with an AMD dGPU
+  (`apu_power_w`) and all-core Curve Optimizer offset (`undervolt`, behind
+  `allow_undervolt` and bounded by `undervolt_min`, reset to `0` once when
+  disabled), applied in a separate per-family `ryzenadj` call.
+- `tdp-gui`: Power, CPU and Graphics sections in the profile editor with lock
+  and SMU access labels, direct numeric entry on slider rows (with pause snap),
+  and **Start at login** via `tdp-tray.service`.
+- `tdpctl repair` can add `iomem=relaxed` to GRUB / `grubby` after confirmation
+  (`--yes` skips the prompt; `tdp-gui`'s Repair dialog asks via **Allow power
+  limits?** and offers **Skip** when other checks can still be fixed).
+- Single-instance lock for `tdp-tray`; `tdp-gui` starts the tray when needed
+  and tray **Quit** closes `tdp-gui`.
+
 ### Changed
 
-- The project is now called ryzen-power-manager, since it tunes more than
+- The project is now called `ryzen-power-manager`, since it tunes more than
   power limits. The config moved to `/etc/ryzen-power-manager/config.toml`
   and the state to `/var/lib/ryzen-power-manager`; the package and
   `install.sh` move an existing install over. The `tdpd`, `tdpctl`,
   `tdp-gui` and `tdp-tray` commands, `tdpd.service` and the `tdp` group keep
   their names.
+- `tdpd` applies power limits even without `iomem=relaxed` (skipping them only
+  under kernel lockdown / Secure Boot), and leaves CPU settings alone on
+  periodic, retry and resume follow-up reapplies so power mode hotkeys keep
+  working.
+
+### Fixed
+
+- `tdpctl repair` ignores `--socket` when run via `pkexec` and adds system
+  sbin directories when running boot-loader tools; `tdpctl uninstall` requires
+  `--yes` when run without a terminal.
+- `tdpd` skips `ryzenadj --info` polling under Secure Boot and prioritizes
+  deferred profile switches over `LIMITS_ONLY` ticks.
+- `tdp-core` caps `acpi-cpufreq` writable max clock to
+  `scaling_available_frequencies`, runs `grubby` only when needed, and avoids
+  duplicate `max_clock_mhz` errors across policies.
+- `tdp-tray` skips idle D-Bus updates when the polled view is unchanged.
+- `tdp-gui` ignores empty `XDG_CONFIG_HOME` for autostart overrides, returns
+  unknown autostart state when `systemctl --user` is unreachable, clears stale
+  typed values on profile delete/reload, and stops filling `undervolt = 0`
+  into profiles.
+- `install.sh` checks `/usr/sbin` and `/sbin`, avoids re-prompting when
+  `iomem=relaxed` is already configured before reboot, and requires `PKGBUILD`
+  confirmation for AUR builds of `ryzenadj`.
 
 ## [1.0.0] - 2026-12-16
 
@@ -189,7 +235,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.0
 [1.0.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v1.0.0
 [0.1.4]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.4
 [0.1.3]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v0.1.3

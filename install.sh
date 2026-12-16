@@ -144,7 +144,7 @@ install_arch_package() {
 }
 
 # Installs the release tarball's files under $PREFIX and /etc.
-# Moves an install from before 1.1.0, when the project was ryzen-tdp-manager.
+# Moves an install from before 2.0.0, when the project was ryzen-tdp-manager.
 migrate_old_name() {
   local old=/etc/ryzen-tdp-manager/config.toml
   if [[ -f $old && ! -e $CONFIG ]]; then

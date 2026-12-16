@@ -1,4 +1,4 @@
-# Moves the config and state of ryzen-tdp-manager, the name before 1.1.0.
+# Moves the config and state of ryzen-tdp-manager, the name before 2.0.0.
 # pacman removed that package first, saving a changed config as .pacsave.
 migrate_old_name() {
   local old new=/etc/ryzen-power-manager/config.toml
@@ -42,8 +42,8 @@ MSG
 }
 
 post_upgrade() {
-  # Versions before 1.1.0 had no tray service.
-  if (($(vercmp "$2" 1.1.0) < 0)); then
+  # Versions before 2.0.0 had no tray service.
+  if (($(vercmp "$2" 2.0.0) < 0)); then
     systemctl --global enable tdp-tray.service
   fi
   echo "==> Restart the daemon to use the new version: sudo systemctl restart tdpd.service"
