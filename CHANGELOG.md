@@ -21,6 +21,22 @@ All notable changes to this project are documented here. The format follows
 - The tray has a **Settings** item that opens `tdp-gui` when it is installed.
 - Releases include a `SHA256SUMS` file, and `install.sh` checks the package or
   tarball it downloads against it.
+- `tdp-gui` shows CPU clock and CPU usage next to temperature and power
+  usage, with 5-minute graphs. `tdpd` records both in its `history` reply.
+- `tdp-gui` has an About tab (device, processor, graphics, cores, clock,
+  power range, SMU access, kernel, version, and credits).
+- `tdpctl repair`, `tdpctl restart` and `tdpctl uninstall`, which may run
+  through pkexec. `tdp-gui`'s Settings tab uses them for **Repair**,
+  **Restart**, **Re-detect hardware** and **Uninstall**, and also has
+  **View logs** and **Reset all settings**.
+
+### Changed
+
+- `tdp-gui`'s Settings tab is grouped into General, Power source, Service and
+  Hardware & reset, with plainer labels ("Plugged in", "On battery", "Low
+  battery level", "Reapply every", "Mode at startup").
+- The polkit prompt now reads "Authentication is required to manage
+  ryzen-tdp-manager".
 
 ### Fixed
 

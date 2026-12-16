@@ -35,27 +35,7 @@ curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/downloa
 
 **Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`. That tarball leaves out `tdp-gui`. To include it, build with `packaging/make-gui-tarball.sh` instead (`tdp-gui` needs Rust 1.88 or newer; everything else builds with 1.85).
 
-**Uninstall (Arch):**
-
-```sh
-sudo systemctl disable --now tdpd.service
-sudo pacman -R ryzen-tdp-manager
-```
-
-**Uninstall (other distributions):**
-
-```sh
-sudo systemctl disable --now tdpd.service
-sudo rm -f /usr/local/bin/{tdpd,tdpctl,tdp-tray,tdp-gui} /etc/systemd/system/tdpd.service \
-  /etc/sysusers.d/ryzen-tdp-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
-  /usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png \
-  /usr/local/share/applications/tdp-gui.desktop \
-  /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy
-sudo systemctl daemon-reload
-# Optional: config, saved state, the ryzenadj the installer built, the tdp group.
-sudo rm -rf /etc/ryzen-tdp-manager /var/lib/ryzen-tdp-manager /usr/local/bin/ryzenadj
-sudo groupdel tdp
-```
+**Uninstall:** `sudo tdpctl uninstall`, or **Uninstall** under Settings in `tdp-gui`. Either one stops the service and removes the programs, the config, the saved state and the `tdp` group. On Arch it removes the pacman package.
 
 </details>
 
@@ -70,7 +50,12 @@ tdpctl reapply             # apply the active profile again now
 tdpctl reload              # re-read the config (rejected if invalid)
 tdpctl detect              # CPU class and envelope (no daemon needed)
 tdpctl check-config [PATH] # validate a config (no daemon needed)
+sudo tdpctl repair         # restart or enable the service, fix a broken config, add you to the tdp group
+sudo tdpctl restart        # restart the service
+sudo tdpctl uninstall      # remove everything (asks first; --yes skips that)
 ```
+
+`tdp-gui` does the same from its Settings tab (**Repair**, **Restart**, **View logs**, **Uninstall**, **Re-detect hardware** and **Reset all settings**) and asks for your password through polkit. Its Status tab shows temperature, power usage, CPU clock and CPU usage, and its About tab shows the device, processor and credits.
 
 Hyprland, Sway, i3 and MangoWC don't run XDG autostart, so start `tdp-tray` from your compositor config (`exec-once = tdp-tray` on Hyprland).
 
