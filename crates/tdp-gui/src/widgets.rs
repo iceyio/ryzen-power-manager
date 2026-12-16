@@ -4,7 +4,8 @@
 use iced::alignment::Vertical;
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{
-    self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, path::Arc,
+    self, Action, Event, Frame, Geometry, LineCap, LineJoin, Path, Stroke, Text, gradient,
+    path::Arc,
 };
 use iced::widget::text::Alignment;
 use iced::{Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme, font};
@@ -77,17 +78,22 @@ pub fn surfaces(theme: &Theme) -> Surfaces {
         }
     } else {
         Surfaces {
-            panel: Color::WHITE,
-            well: rgb(0xf0, 0xf0, 0xf0),
-            border: rgb(0xdc, 0xdc, 0xdc),
-            track: rgb(0xe3, 0xe3, 0xe3),
-            grid: rgb(0xe7, 0xe7, 0xe7),
+            panel: rgb(0xfc, 0xfb, 0xf9),
+            well: rgb(0xee, 0xea, 0xe3),
+            border: rgb(0xdc, 0xd5, 0xcb),
+            track: rgb(0xe4, 0xde, 0xd4),
+            grid: rgb(0xea, 0xe5, 0xdd),
         }
     }
 }
 
 pub fn secondary_text(theme: &Theme) -> Color {
-    theme.palette().text.scale_alpha(0.6)
+    let alpha = if theme.extended_palette().is_dark {
+        0.6
+    } else {
+        0.64
+    };
+    theme.palette().text.scale_alpha(alpha)
 }
 
 /// Accent colour for secondary hardware series (battery draw, iGPU).
@@ -95,7 +101,7 @@ pub fn secondary_accent(theme: &Theme) -> Color {
     if theme.extended_palette().is_dark {
         Color::from_rgb8(0x5e, 0xa2, 0xff)
     } else {
-        Color::from_rgb8(0x2b, 0x6f, 0xd6)
+        Color::from_rgb8(0x24, 0x63, 0xa8)
     }
 }
 
@@ -752,6 +758,10 @@ impl<Message> canvas::Program<Message> for Chart {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    Activity,
+    Sliders,
+    Gear,
+    Info,
     Pen,
     Trash,
     Plus,
@@ -823,6 +833,26 @@ impl Icon {
     /// The mockup's SVG paths as polylines in a 24×24 box.
     fn lines(self) -> &'static [&'static [(f32, f32)]] {
         match self {
+            Icon::Activity => &[&[
+                (2.5, 12.0),
+                (6.5, 12.0),
+                (9.5, 4.5),
+                (14.5, 19.5),
+                (17.5, 12.0),
+                (21.5, 12.0),
+            ]],
+            Icon::Sliders => &[
+                &[(3.0, 6.0), (7.0, 6.0)],
+                &[(11.0, 6.0), (21.0, 6.0)],
+                &[(9.0, 3.5), (9.0, 8.5)],
+                &[(3.0, 12.0), (13.0, 12.0)],
+                &[(17.0, 12.0), (21.0, 12.0)],
+                &[(15.0, 9.5), (15.0, 14.5)],
+                &[(3.0, 18.0), (8.0, 18.0)],
+                &[(12.0, 18.0), (21.0, 18.0)],
+                &[(10.0, 15.5), (10.0, 20.5)],
+            ],
+            Icon::Gear | Icon::Info => &[],
             Icon::Plus => &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]],
             Icon::Caret => &[&[(6.0, 9.0), (18.0, 9.0), (12.0, 16.0), (6.0, 9.0)]],
             Icon::Pen => &[
@@ -904,6 +934,49 @@ impl<Message> canvas::Program<Message> for IconProgram {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let s = frame.width().min(frame.height()) / 24.0;
+        let color = (self.1)(theme);
+        let stroke = |width: f32| Stroke {
+            width: width * s,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default().with_color(color)
+        };
+        match self.0 {
+            Icon::Gear => {
+                let center = Point::new(12.0 * s, 12.0 * s);
+                let path = Path::new(|b| {
+                    b.circle(center, 6.4 * s);
+                    b.circle(center, 2.8 * s);
+                    for i in 0..8u8 {
+                        let (sin, cos) = (f32::from(i) * (PI / 4.0)).sin_cos();
+                        b.move_to(Point::new(
+                            6.4_f32.mul_add(cos, 12.0) * s,
+                            6.4_f32.mul_add(sin, 12.0) * s,
+                        ));
+                        b.line_to(Point::new(
+                            9.2_f32.mul_add(cos, 12.0) * s,
+                            9.2_f32.mul_add(sin, 12.0) * s,
+                        ));
+                    }
+                });
+                frame.stroke(&path, stroke(1.9));
+                return vec![frame.into_geometry()];
+            }
+            Icon::Info => {
+                let path = Path::new(|b| {
+                    b.circle(Point::new(12.0 * s, 12.0 * s), 9.0 * s);
+                    b.move_to(Point::new(12.0 * s, 11.2 * s));
+                    b.line_to(Point::new(12.0 * s, 16.2 * s));
+                });
+                frame.stroke(&path, stroke(2.0));
+                frame.fill(
+                    &Path::circle(Point::new(12.0 * s, 7.8 * s), 1.15 * s),
+                    color,
+                );
+                return vec![frame.into_geometry()];
+            }
+            _ => {}
+        }
         let path = Path::new(|b| {
             for line in self.0.lines() {
                 for (i, &(x, y)) in line.iter().enumerate() {
@@ -912,22 +985,76 @@ impl<Message> canvas::Program<Message> for IconProgram {
                 }
             }
         });
-        let color = (self.1)(theme);
         if self.0 == Icon::Caret {
             frame.fill(&path, color);
             return vec![frame.into_geometry()];
         }
-        frame.stroke(
-            &path,
-            Stroke {
-                width: 2.0 * s,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Stroke::default().with_color(color)
-            },
-        );
+        frame.stroke(&path, stroke(2.0));
         vec![frame.into_geometry()]
     }
+}
+
+/// The project's rounded-square lightning-bolt emblem.
+struct AppIcon;
+
+impl<Message> canvas::Program<Message> for AppIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let s = frame.width().min(frame.height());
+
+        let bg = Path::rounded_rectangle(Point::ORIGIN, Size::new(s, s), (s * 0.20).into());
+        let grad = gradient::Linear::new(Point::ORIGIN, Point::new(s, s))
+            .add_stop(0.0, Color::from_rgb8(0xff, 0x89, 0x03))
+            .add_stop(1.0, Color::from_rgb8(0xfe, 0x46, 0x00));
+        frame.fill(&bg, grad);
+
+        let mut fill_poly = |pts: &[(f32, f32)]| {
+            let path = Path::new(|b| {
+                for (i, &(x, y)) in pts.iter().enumerate() {
+                    let p = Point::new(x * s, y * s);
+                    if i == 0 { b.move_to(p) } else { b.line_to(p) }
+                }
+                b.close();
+            });
+            frame.fill(&path, Color::WHITE);
+        };
+
+        fill_poly(&[
+            (0.336, 0.126),
+            (0.840, 0.126),
+            (0.552, 0.383),
+            (0.382, 0.582),
+            (0.068, 0.582),
+            (0.068, 0.521),
+            (0.297, 0.307),
+            (0.124, 0.307),
+        ]);
+        fill_poly(&[
+            (0.611, 0.403),
+            (0.932, 0.403),
+            (0.932, 0.457),
+            (0.322, 0.932),
+            (0.459, 0.586),
+        ]);
+
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn app_icon<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
+    canvas::Canvas::new(AppIcon)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
 }
 
 pub fn icon<'a, Message: 'a>(i: Icon, size: f32) -> Element<'a, Message> {
@@ -1004,5 +1131,20 @@ mod tests {
                 Point::new(5.0, 20.0),
             ]
         );
+    }
+
+    #[test]
+    fn theme_surfaces_and_secondary_accents_differ() {
+        use iced::theme::Palette;
+        let light = Theme::custom("Light", Palette::LIGHT);
+        let dark = Theme::custom("Dark", Palette::DARK);
+        let ls = surfaces(&light);
+        let ds = surfaces(&dark);
+        assert_ne!(ls.panel, ds.panel);
+        assert_ne!(ls.well, ds.well);
+        assert_ne!(ls.border, ds.border);
+        assert_ne!(secondary_accent(&light), secondary_accent(&dark));
+        assert_eq!(secondary_accent(&light), Color::from_rgb8(0x24, 0x63, 0xa8));
+        assert_eq!(secondary_accent(&dark), Color::from_rgb8(0x5e, 0xa2, 0xff));
     }
 }

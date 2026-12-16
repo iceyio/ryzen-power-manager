@@ -7,8 +7,8 @@ use crate::edit::{self, Field, Opt as Choice};
 use crate::prefs::{self, ThemePref};
 use crate::widgets::{
     Chart, Gauge, HalfArc, Icon, LimitLine, SegmentedBar, Series, SeriesAxis, SeriesColor,
-    SeriesKind, icon, icon_colored, icon_muted, power_axis_scale, secondary_accent, secondary_text,
-    surfaces,
+    SeriesKind, app_icon, icon, icon_colored, icon_muted, power_axis_scale, secondary_accent,
+    secondary_text, surfaces,
 };
 use iced::widget::{
     Column, Row, button, canvas, column, container, mouse_area, opaque, pick_list, progress_bar,
@@ -29,6 +29,11 @@ use tdp_core::mode::Mode;
 
 const BOLD: Font = Font {
     weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
+
+const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
     ..Font::DEFAULT
 };
 
@@ -327,15 +332,37 @@ fn repair_rows(checks: Option<&[(Check, State)]>) -> Element<'_, Message> {
     .into()
 }
 
-/// A tab label with the accent underline when `on`.
-fn underline_tab(label: &'static str, on: bool, msg: Message) -> Element<'static, Message> {
-    let label = text(label).style(move |th: &Theme| text::Style {
-        color: Some(if on {
-            th.palette().text
-        } else {
-            secondary_text(th)
-        }),
-    });
+/// A tab label (with optional icon) and the accent underline when `on`.
+fn underline_tab(
+    tab_icon: Option<Icon>,
+    label: &'static str,
+    on: bool,
+    msg: Message,
+) -> Element<'static, Message> {
+    let label = text(label)
+        .font(SEMIBOLD)
+        .size(14)
+        .style(move |th: &Theme| text::Style {
+            color: Some(if on {
+                th.palette().text
+            } else {
+                secondary_text(th)
+            }),
+        });
+    let content: Element<'static, Message> = match tab_icon {
+        Some(i) => {
+            let icon_color: fn(&Theme) -> Color = if on {
+                |t| t.palette().primary
+            } else {
+                secondary_text
+            };
+            row![icon_colored(i, 15.0, icon_color), label]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .into()
+        }
+        None => label.into(),
+    };
     let underline = container(space().height(2))
         .width(Length::Fill)
         .style(move |th: &Theme| container::Style {
@@ -343,8 +370,8 @@ fn underline_tab(label: &'static str, on: bool, msg: Message) -> Element<'static
             ..container::Style::default()
         });
     column![
-        button(label)
-            .padding([8, 16])
+        button(content)
+            .padding([11, 12])
             .style(button::text)
             .on_press(msg),
         underline
@@ -354,16 +381,27 @@ fn underline_tab(label: &'static str, on: bool, msg: Message) -> Element<'static
 }
 
 fn tab_bar(active: Tab) -> Element<'static, Message> {
-    let tab = |label: &'static str, t: Tab| underline_tab(label, t == active, Message::Tab(t));
-    row![
-        tab("Status", Tab::Status),
-        tab("Profiles", Tab::Profiles),
-        tab("Settings", Tab::Settings),
-        tab("About", Tab::About)
+    let brand = row![
+        app_icon(24.0),
+        text("Ryzen TDP Manager").font(BOLD).size(15),
     ]
-    .spacing(4)
-    .padding([0, 16])
-    .into()
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let tab = |tab_icon: Icon, label: &'static str, t: Tab| {
+        underline_tab(Some(tab_icon), label, t == active, Message::Tab(t))
+    };
+    let tabs = row![
+        tab(Icon::Activity, "Status", Tab::Status),
+        tab(Icon::Sliders, "Profiles", Tab::Profiles),
+        tab(Icon::Gear, "Settings", Tab::Settings),
+        tab(Icon::Info, "About", Tab::About),
+    ]
+    .spacing(4);
+    row![brand, tabs]
+        .spacing(24)
+        .align_y(Alignment::Center)
+        .padding([0, 16])
+        .into()
 }
 
 fn bottom_bar(app: &App) -> Option<Element<'_, Message>> {
@@ -453,41 +491,106 @@ fn status(app: &App) -> Element<'_, Message> {
         if let Some(e) = extra {
             col = col.push(card(text(e)).width(Length::Fill));
         }
-        col = col.push(mode_row(app));
+        col = col.push(status_header(app, size.width < SETTINGS_NARROW));
         col = col.push(readings(app, size.width));
         scroll(col).into()
     })
     .into()
 }
 
-fn mode_row(app: &App) -> Element<'_, Message> {
+fn hardware_names(
+    about_rows: &[(&'static str, String)],
+    status: Option<&Status>,
+) -> (Option<String>, Option<String>) {
+    let find = |key: &str| {
+        about_rows
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    };
+    let cpu = find("Processor");
+    let gpu = find("Graphics");
+    if cpu.is_some() || gpu.is_some() {
+        return (cpu, gpu);
+    }
+    status
+        .filter(|s| !s.cpu_model.is_empty())
+        .map_or((None, None), |s| {
+            let (c, g) = about::split_model(&s.cpu_model);
+            ((!c.is_empty()).then_some(c), g)
+        })
+}
+
+fn mode_options(cfg: &Config, status: &Status) -> (Vec<Opt<Option<String>>>, Opt<Option<String>>) {
+    let auto = Opt {
+        value: None,
+        label: if status.mode == Mode::Auto {
+            format!("Auto ({})", edit::display_name(&status.active_profile))
+        } else {
+            "Auto".into()
+        },
+    };
+    let options = std::iter::once(auto.clone())
+        .chain(edit::ordered_names(cfg).into_iter().map(|name| Opt {
+            value: Some(name.to_string()),
+            label: edit::display_name(name),
+        }))
+        .collect();
+    let selected = match status.mode {
+        Mode::Auto => auto,
+        Mode::Manual => Opt {
+            value: Some(status.active_profile.clone()),
+            label: edit::display_name(&status.active_profile),
+        },
+    };
+    (options, selected)
+}
+
+fn status_header(app: &App, narrow: bool) -> Element<'_, Message> {
     let st = app.status.as_ref().ok();
-    let mode = st.map(|s| s.mode);
-    let active = st.map(|s| s.active_profile.as_str());
-    let picker: Element<'_, Message> = match (st, app.loaded.as_ref()) {
-        (Some(s), Ok(l)) if s.mode == Mode::Manual => pick(
-            profile_opts(&l.cfg),
-            profile_opt(&s.active_profile),
-            |o: Opt<String>| Message::PickManual(o.value),
-        ),
-        _ => disabled_pick(active.map_or_else(|| "–".into(), edit::display_name)),
+    let (cpu, gpu) = hardware_names(&app.about, st);
+    let mut identity = Column::new().spacing(2);
+    if let Some(c) = cpu {
+        identity = identity.push(text(c).font(BOLD).size(17));
+    }
+    if let Some(g) = gpu {
+        identity = identity.push(text(g).style(muted).size(13));
+    }
+    let picker: Element<'_, Message> = if let (Some(s), Ok(l)) = (st, app.loaded.as_ref()) {
+        let (options, selected) = mode_options(&l.cfg, s);
+        pick_list(options, Some(selected), |o: Opt<Option<String>>| {
+            match o.value {
+                None => Message::ModeAuto,
+                Some(p) => Message::PickManual(p),
+            }
+        })
+        .font(SEMIBOLD)
+        .text_size(14)
+        .padding([7, 12])
+        .style(pick_style)
+        .into()
+    } else {
+        let label = st.map_or_else(
+            || "–".into(),
+            |s| {
+                if s.mode == Mode::Auto {
+                    format!("Auto ({})", edit::display_name(&s.active_profile))
+                } else {
+                    edit::display_name(&s.active_profile)
+                }
+            },
+        );
+        disabled_pick(label)
     };
-    let to_msg = |m: Mode| match m {
-        Mode::Auto => Message::ModeAuto,
-        Mode::Manual => Message::ModeManual,
+    let header: Element<'_, Message> = if narrow {
+        column![identity, picker].spacing(8).into()
+    } else {
+        row![identity, space::horizontal(), picker]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
     };
-    card(
-        row![
-            title("Mode"),
-            radio("Auto", Mode::Auto, mode, to_msg),
-            radio("Manual", Mode::Manual, mode, to_msg),
-            picker
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .into()
+    container(header).padding([2, 2]).width(Length::Fill).into()
 }
 
 fn readings(app: &App, width: f32) -> Element<'_, Message> {
@@ -1027,7 +1130,7 @@ fn editor<'a>(app: &'a App, name: &'a str, p: &'a Profile, env: Envelope) -> Ele
                 Section::Cpu => "CPU",
                 Section::Graphics => "Graphics",
             };
-            underline_tab(label, *s == current, Message::Section(*s))
+            underline_tab(None, label, *s == current, Message::Section(*s))
         })));
     }
     let st = app.status.as_ref().ok();
@@ -1927,5 +2030,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mode_options_auto_and_manual() {
+        let cfg = Config::parse(tdp_core::config::DEFAULT_CONFIG_TOML).unwrap();
+        let auto_status = status(false, &[], &[]);
+        let (opts, sel) = mode_options(&cfg, &auto_status);
+        assert_eq!(sel.value, None);
+        assert_eq!(sel.label, "Auto (Balanced)");
+        assert_eq!(opts[0], sel);
+        assert!(opts.iter().any(|o| o.value.as_deref() == Some("silent")));
+        assert!(opts.iter().any(|o| o.value.as_deref() == Some("balanced")));
+        assert!(
+            opts.iter()
+                .any(|o| o.value.as_deref() == Some("performance"))
+        );
+
+        let mut manual_status = status(false, &[], &[]);
+        manual_status.mode = Mode::Manual;
+        manual_status.active_profile = "performance".into();
+        let (opts, sel) = mode_options(&cfg, &manual_status);
+        assert_eq!(opts[0].value, None);
+        assert_eq!(opts[0].label, "Auto");
+        assert_eq!(sel.value.as_deref(), Some("performance"));
+        assert_eq!(sel.label, "Performance");
+    }
+
+    #[test]
+    fn hardware_names_from_about_and_status_fallback() {
+        let about_both = vec![
+            ("Processor", "AMD Ryzen 5 PRO 3500U".into()),
+            ("Graphics", "Radeon Vega Mobile".into()),
+        ];
+        assert_eq!(
+            hardware_names(&about_both, None),
+            (
+                Some("AMD Ryzen 5 PRO 3500U".into()),
+                Some("Radeon Vega Mobile".into())
+            )
+        );
+
+        let about_cpu_only = vec![("Processor", "AMD Ryzen 7 5800H".into())];
+        assert_eq!(
+            hardware_names(&about_cpu_only, None),
+            (Some("AMD Ryzen 7 5800H".into()), None)
+        );
+
+        let mut st = status(false, &[], &[]);
+        st.cpu_model = "AMD Ryzen 7 7840U w/ Radeon 780M Graphics".into();
+        assert_eq!(
+            hardware_names(&[], Some(&st)),
+            (
+                Some("AMD Ryzen 7 7840U".into()),
+                Some("Radeon 780M Graphics".into())
+            )
+        );
     }
 }

@@ -6,7 +6,7 @@ use crate::edit::{self, EditError, Field, Opt, Stock};
 use crate::prefs::{self, Prefs, ThemePref};
 use crate::save::{self, SaveOutcome};
 use iced::futures::channel::oneshot;
-use iced::theme::Palette;
+use iced::theme::{Palette, palette};
 use iced::{Color, Subscription, Task, Theme, keyboard, system, time, window};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -195,7 +195,6 @@ pub enum Message {
     Status(Result<Status, String>),
     History(Result<Readings, String>),
     ModeAuto,
-    ModeManual,
     PickManual(String),
     Select(String),
     New,
@@ -261,12 +260,9 @@ pub fn skip_offered(checks: &[(Check, State)]) -> bool {
         .any(|c| *c != Check::PowerAccess)
 }
 
-pub fn mode_request(m: &Message, status: &Status) -> Option<Request> {
+pub fn mode_request(m: &Message) -> Option<Request> {
     match m {
         Message::ModeAuto => Some(Request::Auto),
-        Message::ModeManual => Some(Request::Set {
-            profile: status.active_profile.clone(),
-        }),
         Message::PickManual(p) => Some(Request::Set { profile: p.clone() }),
         _ => None,
     }
@@ -522,32 +518,51 @@ impl App {
             ThemePref::Light => false,
             ThemePref::Dark => true,
         };
-        let (name, background, text, primary) = if dark {
-            (
+        if dark {
+            return Theme::custom(
                 "Ryzen Dark",
-                [0x1c, 0x1d, 0x20],
-                [0xec, 0xec, 0xec],
-                [0xff, 0x64, 0x00],
-            )
-        } else {
-            (
-                "Ryzen Light",
-                [0xf6, 0xf6, 0xf6],
-                [0x19, 0x19, 0x19],
-                [0xe6, 0x5a, 0x00],
-            )
+                Palette {
+                    background: hex([0x1c, 0x1d, 0x20]),
+                    text: hex([0xec, 0xec, 0xec]),
+                    primary: hex([0xff, 0x64, 0x00]),
+                    success: Color::from_rgb8(0x0a, 0xac, 0x23),
+                    warning: Color::from_rgb8(0xfb, 0xb3, 0x15),
+                    danger: Color::from_rgb8(0xe5, 0x48, 0x4d),
+                },
+            );
+        }
+        let light = Palette {
+            background: hex([0xf4, 0xf1, 0xec]),
+            text: hex([0x1f, 0x1c, 0x19]),
+            primary: hex([0xc9, 0x49, 0x08]),
+            success: hex([0x16, 0x79, 0x3b]),
+            warning: hex([0xb4, 0x69, 0x0e]),
+            danger: hex([0xc4, 0x31, 0x36]),
         };
-        Theme::custom(
-            name,
-            Palette {
-                background: hex(background),
-                text: hex(text),
-                primary: hex(primary),
-                success: Color::from_rgb8(0x0a, 0xac, 0x23),
-                warning: Color::from_rgb8(0xfb, 0xb3, 0x15),
-                danger: Color::from_rgb8(0xe5, 0x48, 0x4d),
-            },
-        )
+        Theme::custom_with_fn("Ryzen Light", light, |p| {
+            let mut ext = palette::Extended::generate(p);
+            ext.primary.base = palette::Pair {
+                color: p.primary,
+                text: Color::WHITE,
+            };
+            ext.primary.strong = palette::Pair {
+                color: hex([0xb0, 0x3d, 0x05]),
+                text: Color::WHITE,
+            };
+            ext.primary.weak = palette::Pair::new(hex([0xf2, 0xd8, 0xc8]), p.text);
+            ext.danger.base = palette::Pair {
+                color: p.danger,
+                text: Color::WHITE,
+            };
+            ext.danger.strong = palette::Pair {
+                color: hex([0xa9, 0x26, 0x2b]),
+                text: Color::WHITE,
+            };
+            ext.background.weakest = palette::Pair::new(hex([0xfc, 0xfb, 0xf9]), p.text);
+            ext.background.weak = palette::Pair::new(hex([0xee, 0xea, 0xe3]), p.text);
+            ext.background.strong = palette::Pair::new(hex([0xdc, 0xd5, 0xcb]), p.text);
+            ext
+        })
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1217,8 +1232,10 @@ impl App {
             Message::StatusTick => return self.status_tick(),
             Message::Status(r) => self.on_status(r),
             Message::History(r) => self.history(r),
-            Message::ModeAuto | Message::ModeManual | Message::PickManual(_) => {
-                if let Some(req) = self.status.as_ref().ok().and_then(|s| mode_request(&m, s)) {
+            Message::ModeAuto | Message::PickManual(_) => {
+                if self.status.is_ok()
+                    && let Some(req) = mode_request(&m)
+                {
                     return ask_daemon(req, Message::Status);
                 }
             }
@@ -1449,21 +1466,14 @@ mod tests {
 
     #[test]
     fn mode_requests() {
-        let s = sample_status(Mode::Auto, "balanced");
+        assert_eq!(mode_request(&Message::ModeAuto), Some(Request::Auto));
         assert_eq!(
-            mode_request(&Message::ModeManual, &s),
-            Some(Request::Set {
-                profile: "balanced".into()
-            })
-        );
-        assert_eq!(mode_request(&Message::ModeAuto, &s), Some(Request::Auto));
-        assert_eq!(
-            mode_request(&Message::PickManual("turbo".into()), &s),
+            mode_request(&Message::PickManual("turbo".into())),
             Some(Request::Set {
                 profile: "turbo".into()
             })
         );
-        assert_eq!(mode_request(&Message::Discard, &s), None);
+        assert_eq!(mode_request(&Message::Discard), None);
     }
 
     #[test]
@@ -2061,5 +2071,33 @@ mod tests {
         assert_eq!(a.value_edit, None);
         send(&mut a, Message::SensorTick);
         assert_eq!(balanced(&a).stapm_w, 15);
+    }
+
+    #[test]
+    fn light_theme_contrast_and_surfaces() {
+        let mut a = app();
+        a.prefs.theme = ThemePref::Light;
+        let light = a.theme();
+        let light_ext = light.extended_palette();
+        assert!(!light_ext.is_dark);
+
+        let light_surfaces = crate::widgets::surfaces(&light);
+        let primary = light.palette().primary;
+        assert!(
+            primary.relative_contrast(Color::WHITE) >= 4.5,
+            "primary vs white contrast: {}",
+            primary.relative_contrast(Color::WHITE)
+        );
+        assert!(
+            primary.relative_contrast(light_surfaces.panel) >= 4.5,
+            "primary vs panel contrast: {}",
+            primary.relative_contrast(light_surfaces.panel)
+        );
+        assert_eq!(light_ext.background.strong.color, light_surfaces.border);
+        assert_eq!(light_ext.primary.base.text, Color::WHITE);
+
+        a.prefs.theme = ThemePref::Dark;
+        let dark = a.theme();
+        assert!(dark.extended_palette().is_dark);
     }
 }
