@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs ryzen-tdp-manager from the latest GitHub release on a systemd Linux
+# Installs ryzen-power-manager from the latest GitHub release on a systemd Linux
 # distribution: the pacman package on Arch and its derivatives, static
 # binaries under /usr/local everywhere else (Debian, Ubuntu, Fedora, openSUSE
 # and their derivatives can also have ryzenadj built for them).
@@ -9,12 +9,12 @@
 # checks that ryzenadj can reach the SMU (offering to add iomem=relaxed to
 # GRUB) and starts the tdpd service. Run it as your normal user; it uses sudo.
 #
-# Usage: curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
-#    or: bash install.sh [ryzen-tdp-manager-x86_64.pkg.tar.zst | ryzen-tdp-manager-x86_64-linux.tar.gz]
+# Usage: curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
+#    or: bash install.sh [ryzen-power-manager-x86_64.pkg.tar.zst | ryzen-power-manager-x86_64-linux.tar.gz]
 set -euo pipefail
 
-RELEASE_URL=https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download
-CONFIG=/etc/ryzen-tdp-manager/config.toml
+RELEASE_URL=https://github.com/isaiah76/ryzen-power-manager/releases/latest/download
+CONFIG=/etc/ryzen-power-manager/config.toml
 PREFIX=/usr/local
 RYZENADJ_VERSION=0.19.0
 RYZENADJ_SHA256=d1998b6c2d1b564f5d43c786cbf764ca9a1d8bb213e2001f98f611ead3087c7e
@@ -136,28 +136,45 @@ install_arch_package() {
 }
 
 # Installs the release tarball's files under $PREFIX and /etc.
+# Moves an install from before 1.1.0, when the project was ryzen-tdp-manager.
+migrate_old_name() {
+  local old=/etc/ryzen-tdp-manager/config.toml
+  if [[ -f $old && ! -e $CONFIG ]]; then
+    sudo install -Dm644 "$old" "$CONFIG"
+    say "Moved your config to $CONFIG"
+  fi
+  if [[ -d /var/lib/ryzen-tdp-manager && ! -e /var/lib/ryzen-power-manager ]]; then
+    sudo mv /var/lib/ryzen-tdp-manager /var/lib/ryzen-power-manager
+  fi
+  sudo rm -rf /etc/ryzen-tdp-manager /var/lib/ryzen-tdp-manager \
+    /etc/sysusers.d/ryzen-tdp-manager.conf \
+    "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png" \
+    /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy
+}
+
 install_tarball() {
   local tarball=$1 work=$2
-  local dir=$work/ryzen-tdp-manager-x86_64-linux
+  local dir=$work/ryzen-power-manager-x86_64-linux
   tar -C "$work" -xzf "$tarball"
-  [[ -x $dir/bin/tdpd ]] || die "$tarball is not a ryzen-tdp-manager release tarball."
+  [[ -x $dir/bin/tdpd ]] || die "$tarball is not a ryzen-power-manager release tarball."
   say "Installing to $PREFIX"
+  migrate_old_name
   sudo install -Dm755 "$dir"/bin/{tdpd,tdpctl,tdp-tray} -t "$PREFIX/bin/"
   sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdpd.service" >"$work/tdpd.service"
   sudo install -Dm644 "$work/tdpd.service" /etc/systemd/system/tdpd.service
-  sudo install -Dm644 "$dir/tdp.sysusers" /etc/sysusers.d/ryzen-tdp-manager.conf
+  sudo install -Dm644 "$dir/tdp.sysusers" /etc/sysusers.d/ryzen-power-manager.conf
   sudo install -Dm644 "$dir/tdp-tray.desktop" /etc/xdg/autostart/tdp-tray.desktop
   sed "s|/usr/bin/|$PREFIX/bin/|g" "$dir/tdp-tray.service" >"$work/tdp-tray.service"
   sudo install -Dm644 "$work/tdp-tray.service" /etc/systemd/user/tdp-tray.service
   sudo systemctl --global enable tdp-tray.service
-  sudo install -Dm644 "$dir/ryzen-tdp-manager.png" "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
+  sudo install -Dm644 "$dir/ryzen-power-manager.png" "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-power-manager.png"
   if [[ ! -e $CONFIG ]]; then
     sudo install -Dm644 "$dir/config.toml" "$CONFIG"
   elif ! cmp -s "$dir/config.toml" "$CONFIG"; then
     sudo install -m644 "$dir/config.toml" "$CONFIG.new"
     warn "Kept your $CONFIG; the new default config is in $CONFIG.new"
   fi
-  sudo systemd-sysusers /etc/sysusers.d/ryzen-tdp-manager.conf
+  sudo systemd-sysusers /etc/sysusers.d/ryzen-power-manager.conf
   sudo systemctl daemon-reload
 }
 
@@ -245,7 +262,7 @@ smu_access_help() {
   need_reboot=1
 }
 
-POLICY=io.github.isaiah76.ryzen-tdp-manager.policy
+POLICY=io.github.isaiah76.ryzen-power-manager.policy
 
 # Installs the polkit policy with its exec.path pointing at tdpctl.
 install_policy() {
@@ -259,8 +276,8 @@ install_policy() {
 # Installs the settings window (tdp-gui) from its release tarball.
 install_gui() {
   local work=$1
-  local dir=$work/ryzen-tdp-manager-gui-x86_64-linux
-  download_release ryzen-tdp-manager-gui-x86_64-linux.tar.gz "$work/gui.tar.gz"
+  local dir=$work/ryzen-power-manager-gui-x86_64-linux
+  download_release ryzen-power-manager-gui-x86_64-linux.tar.gz "$work/gui.tar.gz"
   tar -C "$work" -xzf "$work/gui.tar.gz"
   [[ -x $dir/bin/tdp-gui ]] || die "The GUI tarball does not contain tdp-gui."
   sudo install -Dm755 "$dir/bin/tdp-gui" -t "$PREFIX/bin/"
@@ -302,16 +319,16 @@ main() {
   if [[ $file == *.pkg.tar.zst || (-z $file && $(package_manager) == pacman) ]]; then
     ensure_ryzenadj_arch "$work"
     if [[ -z $file ]]; then
-      file=$work/ryzen-tdp-manager-x86_64.pkg.tar.zst
-      download_release ryzen-tdp-manager-x86_64.pkg.tar.zst "$file"
+      file=$work/ryzen-power-manager-x86_64.pkg.tar.zst
+      download_release ryzen-power-manager-x86_64.pkg.tar.zst "$file"
     fi
     install_arch_package "$file" "$work"
   else
     ensure_ryzenadj "$work"
     local gui=
     if [[ -z $file ]]; then
-      file=$work/ryzen-tdp-manager-x86_64-linux.tar.gz
-      download_release ryzen-tdp-manager-x86_64-linux.tar.gz "$file"
+      file=$work/ryzen-power-manager-x86_64-linux.tar.gz
+      download_release ryzen-power-manager-x86_64-linux.tar.gz "$file"
       # A local tarball means an offline install: skip the GUI download.
       [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || gui=1
     fi

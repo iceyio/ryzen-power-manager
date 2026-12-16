@@ -1,17 +1,20 @@
 # Maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
-pkgname=ryzen-tdp-manager
+pkgname=ryzen-power-manager
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="TDP manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
+pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
-url="https://github.com/isaiah76/ryzen-tdp-manager"
+url="https://github.com/isaiah76/ryzen-power-manager"
 license=('MIT OR Apache-2.0')
 depends=('ryzenadj' 'gcc-libs' 'glibc' 'polkit' 'libxkbcommon' 'wayland' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
 makedepends=('cargo')
 optdepends=('ryzen_smu-dkms-git: SMU access without iomem=relaxed'
             'vulkan-icd-loader: GPU rendering for tdp-gui')
-backup=('etc/ryzen-tdp-manager/config.toml')
-install=ryzen-tdp-manager.install
+backup=('etc/ryzen-power-manager/config.toml')
+# The project was called ryzen-tdp-manager before 1.1.0.
+replaces=('ryzen-tdp-manager')
+conflicts=('ryzen-tdp-manager')
+install=ryzen-power-manager.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
 sha256sums=('SKIP')
@@ -40,13 +43,13 @@ package() {
   cd "$pkgname-$pkgver"
   install -Dm755 target/release/{tdpd,tdpctl,tdp-tray,tdp-gui} -t "$pkgdir/usr/bin/"
   install -Dm644 packaging/tdpd.service "$pkgdir/usr/lib/systemd/system/tdpd.service"
-  install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-tdp-manager.conf"
-  install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-tdp-manager/config.toml"
+  install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-power-manager.conf"
+  install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-power-manager/config.toml"
   install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
   install -Dm644 packaging/tdp-tray.service "$pkgdir/usr/lib/systemd/user/tdp-tray.service"
   install -Dm644 packaging/tdp-gui.desktop -t "$pkgdir/usr/share/applications/"
-  install -Dm644 packaging/io.github.isaiah76.ryzen-tdp-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
-  install -Dm644 crates/tdp-tray/assets/ryzen-tdp-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png"
+  install -Dm644 packaging/io.github.isaiah76.ryzen-power-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
+  install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

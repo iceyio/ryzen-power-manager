@@ -1,6 +1,6 @@
 [package]
 name = "tdpd"
-description = "ryzen-tdp-manager daemon: applies and reapplies Ryzen power limits"
+description = "ryzen-power-manager daemon: applies and reapplies Ryzen power limits"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

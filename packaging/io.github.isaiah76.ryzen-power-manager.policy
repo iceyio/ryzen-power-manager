@@ -2,12 +2,12 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <vendor>ryzen-tdp-manager</vendor>
-  <vendor_url>https://github.com/isaiah76/ryzen-tdp-manager</vendor_url>
-  <action id="io.github.isaiah76.ryzen-tdp-manager.apply-config">
-    <description>Manage ryzen-tdp-manager</description>
-    <message>Authentication is required to manage ryzen-tdp-manager</message>
-    <icon_name>ryzen-tdp-manager</icon_name>
+  <vendor>ryzen-power-manager</vendor>
+  <vendor_url>https://github.com/isaiah76/ryzen-power-manager</vendor_url>
+  <action id="io.github.isaiah76.ryzen-power-manager.apply-config">
+    <description>Manage ryzen-power-manager</description>
+    <message>Authentication is required to manage ryzen-power-manager</message>
+    <icon_name>ryzen-power-manager</icon_name>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

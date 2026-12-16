@@ -1,4 +1,4 @@
-//! The TOML config at `/etc/ryzen-tdp-manager/config.toml`.
+//! The TOML config at `/etc/ryzen-power-manager/config.toml`.
 
 use crate::envelope::EnvelopeOverride;
 use crate::mode::Mode;

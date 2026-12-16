@@ -42,7 +42,7 @@ pub fn precheck(cmd: Cmd, tdpctl: &Path) -> Option<SaveOutcome> {
     Some(match cmd {
         Cmd::Uninstall => SaveOutcome::Saved,
         Cmd::Repair | Cmd::RepairAllowBootFix | Cmd::Restart => {
-            SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-tdp-manager.".into())
+            SaveOutcome::Failed("tdpctl is not installed. Reinstall ryzen-power-manager.".into())
         }
     })
 }
@@ -147,7 +147,7 @@ const TRAY_UNIT: &str = "tdp-tray.service";
 /// Written to the user's autostart folder to keep desktops that run
 /// `/etc/xdg/autostart` from starting the tray once the user turned it off.
 pub const AUTOSTART_OVERRIDE: &str =
-    "[Desktop Entry]\nType=Application\nName=Ryzen TDP Manager\nHidden=true\n";
+    "[Desktop Entry]\nType=Application\nName=Ryzen Power Manager\nHidden=true\n";
 
 /// `systemctl --user is-enabled` output: the tray starts at login.
 pub fn autostart_on(is_enabled_stdout: &str) -> bool {

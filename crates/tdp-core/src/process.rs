@@ -16,8 +16,8 @@ fn current_uid() -> u32 {
 /// Path for a per-user instance lock file.
 pub fn lock_path(name: &str, xdg_runtime_dir: Option<&OsStr>, uid: u32) -> PathBuf {
     let base = match xdg_runtime_dir.filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("ryzen-tdp-manager"),
-        None => PathBuf::from(format!("/tmp/ryzen-tdp-manager-{uid}")),
+        Some(dir) => PathBuf::from(dir).join("ryzen-power-manager"),
+        None => PathBuf::from(format!("/tmp/ryzen-power-manager-{uid}")),
     };
     base.join(format!("{name}.lock"))
 }
@@ -208,15 +208,15 @@ mod tests {
     fn lock_path_prefers_runtime_dir_then_tmp() {
         assert_eq!(
             lock_path("tdp-tray", Some(OsStr::new("/run/user/1000")), 1000),
-            PathBuf::from("/run/user/1000/ryzen-tdp-manager/tdp-tray.lock")
+            PathBuf::from("/run/user/1000/ryzen-power-manager/tdp-tray.lock")
         );
         assert_eq!(
             lock_path("tdp-tray", Some(OsStr::new("")), 1000),
-            PathBuf::from("/tmp/ryzen-tdp-manager-1000/tdp-tray.lock")
+            PathBuf::from("/tmp/ryzen-power-manager-1000/tdp-tray.lock")
         );
         assert_eq!(
             lock_path("tdp-tray", None, 1000),
-            PathBuf::from("/tmp/ryzen-tdp-manager-1000/tdp-tray.lock")
+            PathBuf::from("/tmp/ryzen-power-manager-1000/tdp-tray.lock")
         );
     }
 

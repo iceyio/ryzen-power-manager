@@ -276,21 +276,21 @@ pub const TARBALL_FILES: &[&str] = &[
     "/usr/local/bin/tdp-tray",
     "/usr/local/bin/tdp-gui",
     "/etc/systemd/system/tdpd.service",
-    "/etc/sysusers.d/ryzen-tdp-manager.conf",
+    "/etc/sysusers.d/ryzen-power-manager.conf",
     "/etc/xdg/autostart/tdp-tray.desktop",
     "/etc/systemd/user/graphical-session.target.wants/tdp-tray.service",
     "/etc/systemd/user/tdp-tray.service",
-    "/usr/local/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png",
+    "/usr/local/share/icons/hicolor/256x256/apps/ryzen-power-manager.png",
     "/usr/local/share/applications/tdp-gui.desktop",
     "/usr/local/bin/tdpctl",
-    "/usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy",
+    "/usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy",
 ];
 
 /// How many of `TARBALL_FILES`, at the end, are removed after daemon-reload.
 const KEPT_TO_LAST: usize = 2;
 
 /// Config and state directories, removed on any install type.
-pub const REMOVED_DIRS: &[&str] = &["/etc/ryzen-tdp-manager", "/var/lib/ryzen-tdp-manager"];
+pub const REMOVED_DIRS: &[&str] = &["/etc/ryzen-power-manager", "/var/lib/ryzen-power-manager"];
 
 /// Runs a command that must succeed, unless its output contains one of
 /// `tolerate` (the thing it would change is already gone).
@@ -407,7 +407,7 @@ mod tests {
             root,
             path: String::new(),
         };
-        std::fs::create_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
+        std::fs::create_dir_all(p.at("/etc/ryzen-power-manager")).unwrap();
         if let Some(c) = config {
             std::fs::write(p.at(tdp_core::DEFAULT_CONFIG_PATH), c).unwrap();
         }
@@ -536,14 +536,14 @@ mod tests {
         .unwrap();
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(read(&p, tdp_core::DEFAULT_CONFIG_PATH), "not toml");
-        assert!(!p.at("/etc/ryzen-tdp-manager/config.toml.broken").exists());
+        assert!(!p.at("/etc/ryzen-power-manager/config.toml.broken").exists());
         std::fs::remove_dir_all(&p.root).unwrap();
     }
 
     #[test]
     fn repair_creates_missing_config_directory() {
         let p = root("missing-dir", None, "tdp:x:964:isaiah\n");
-        std::fs::remove_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
+        std::fs::remove_dir_all(p.at("/etc/ryzen-power-manager")).unwrap();
         let mut r = FakeRunner::default();
         let lines = repair(
             &p,
@@ -777,7 +777,7 @@ mod tests {
         r: &mut FakeRunner,
     ) -> anyhow::Result<Vec<String>> {
         std::fs::write(p.at("/etc/group"), "tdp:x:964:isaiah\n").unwrap();
-        std::fs::create_dir_all(p.at("/etc/ryzen-tdp-manager")).unwrap();
+        std::fs::create_dir_all(p.at("/etc/ryzen-power-manager")).unwrap();
         std::fs::write(p.at(tdp_core::DEFAULT_CONFIG_PATH), DEFAULT_CONFIG_TOML).unwrap();
         repair(p, Ok("isaiah"), CpuClass::U, kernel_param, access, r)
     }
@@ -998,13 +998,13 @@ mod tests {
     fn uninstall_pacman_uses_owner_name() {
         let p = installed("un-pacman");
         let mut r = FakeRunner {
-            replies: vec![("pacman -Qqo", true, "ryzen-tdp-manager-bin\n")],
+            replies: vec![("pacman -Qqo", true, "ryzen-power-manager-bin\n")],
             ..Default::default()
         };
         uninstall(&p, Path::new(EXE), &mut r).unwrap();
         assert!(
             r.calls
-                .contains(&"pacman -Rn --noconfirm ryzen-tdp-manager-bin".into())
+                .contains(&"pacman -Rn --noconfirm ryzen-power-manager-bin".into())
         );
         assert!(!r.calls.iter().any(|c| c.contains("-Rns")));
         assert!(p.at(TARBALL_FILES[0]).exists());
@@ -1059,14 +1059,14 @@ mod tests {
             replies: vec![(
                 "pacman -Qqo",
                 true,
-                "ryzen-tdp-manager\nwarning: database is old",
+                "ryzen-power-manager\nwarning: database is old",
             )],
             ..Default::default()
         };
         uninstall(&p, Path::new(EXE), &mut r).unwrap();
         assert!(
             r.calls
-                .contains(&"pacman -Rn --noconfirm ryzen-tdp-manager".into())
+                .contains(&"pacman -Rn --noconfirm ryzen-power-manager".into())
         );
         std::fs::remove_dir_all(&p.root).unwrap();
     }
@@ -1138,8 +1138,8 @@ mod tests {
                 .unwrap()
                 .trim_matches('"')
                 .replace("$PREFIX", "/usr/local")
-                .replace("$CONFIG", "/etc/ryzen-tdp-manager/config.toml")
-                .replace("$POLICY", "io.github.isaiah76.ryzen-tdp-manager.policy");
+                .replace("$CONFIG", "/etc/ryzen-power-manager/config.toml")
+                .replace("$POLICY", "io.github.isaiah76.ryzen-power-manager.policy");
             if skip.contains(&dest.as_str()) {
                 continue;
             }

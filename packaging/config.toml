@@ -1,6 +1,6 @@
-# ryzen-tdp-manager configuration
+# ryzen-power-manager configuration
 #
-# Installed at /etc/ryzen-tdp-manager/config.toml. Edit it as root, then run
+# Installed at /etc/ryzen-power-manager/config.toml. Edit it as root, then run
 # `tdpctl check-config` and `tdpctl reload`.
 #
 # Every profile is validated against the envelope for your CPU class

@@ -19,7 +19,7 @@ const POLL: Duration = Duration::from_secs(5);
 const ERROR_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
-#[command(version, about = "System tray for ryzen-tdp-manager")]
+#[command(version, about = "System tray for ryzen-power-manager")]
 struct Args {
     /// Daemon socket.
     #[arg(long, default_value = tdp_core::DEFAULT_SOCKET_PATH)]
@@ -262,7 +262,7 @@ impl ksni::Tray for TdpTray {
     const MENU_ON_ACTIVATE: bool = true;
 
     fn id(&self) -> String {
-        "ryzen-tdp-manager".into()
+        "ryzen-power-manager".into()
     }
 
     fn category(&self) -> ksni::Category {
@@ -278,7 +278,7 @@ impl ksni::Tray for TdpTray {
     }
 
     fn title(&self) -> String {
-        format!("Ryzen TDP: {}", self.view.summary())
+        format!("Ryzen Power: {}", self.view.summary())
     }
 
     fn icon_name(&self) -> String {
@@ -334,7 +334,7 @@ impl ksni::Tray for TdpTray {
             }
         };
         ksni::ToolTip {
-            title: "Ryzen TDP Manager".into(),
+            title: "Ryzen Power Manager".into(),
             description,
             icon_pixmap: tray_pixmaps(),
             ..Default::default()
@@ -808,7 +808,7 @@ mod tests {
         assert_eq!(ksni::Tray::category(&tray), ksni::Category::Hardware);
 
         let tip = ksni::Tray::tool_tip(&tray);
-        assert_eq!(tip.title, "Ryzen TDP Manager");
+        assert_eq!(tip.title, "Ryzen Power Manager");
         assert!(tip.description.contains("Silent (8/8/10 W · 80 °C)"));
         assert!(tip.description.contains("Mode: Auto · Battery"));
         assert!(tip.description.contains("AMD Ryzen 5 PRO 3500U"));

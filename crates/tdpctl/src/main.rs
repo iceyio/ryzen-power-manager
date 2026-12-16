@@ -17,7 +17,7 @@ use tdp_core::ipc::{self, Request, Response};
 use tdp_core::validate::{effective_envelope, validate_for_cpu};
 
 #[derive(Parser)]
-#[command(version, about = "Control the ryzen-tdp-manager daemon")]
+#[command(version, about = "Control the ryzen-power-manager daemon")]
 struct Cli {
     /// Daemon socket.
     #[arg(long, global = true, default_value = tdp_core::DEFAULT_SOCKET_PATH)]
@@ -45,7 +45,7 @@ enum Command {
     Reload,
     /// Show the CPU class and its envelope (no daemon needed).
     Detect {
-        /// Config whose [envelope] overrides to include [default: /etc/ryzen-tdp-manager/config.toml].
+        /// Config whose [envelope] overrides to include [default: /etc/ryzen-power-manager/config.toml].
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -64,7 +64,7 @@ enum Command {
     },
     /// Restart tdpd.service (root; used by tdp-gui through pkexec).
     Restart,
-    /// Remove ryzen-tdp-manager from this system (root; used by tdp-gui through pkexec).
+    /// Remove ryzen-power-manager from this system (root; used by tdp-gui through pkexec).
     Uninstall {
         /// Do not ask for confirmation.
         #[arg(long)]
@@ -398,7 +398,7 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
         eprintln!("error: uninstall must run as root (use sudo or pkexec)");
         return Ok(ExitCode::from(exit::NOT_ROOT));
     }
-    if must_ask(yes) && !confirm("Uninstall ryzen-tdp-manager?")? {
+    if must_ask(yes) && !confirm("Uninstall ryzen-power-manager?")? {
         return Ok(ExitCode::FAILURE);
     }
     admin::uninstall(
@@ -406,7 +406,7 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
         &std::env::current_exe()?,
         &mut admin::SystemRunner,
     )?;
-    println!("ryzen-tdp-manager was uninstalled");
+    println!("ryzen-power-manager was uninstalled");
     Ok(ExitCode::SUCCESS)
 }
 

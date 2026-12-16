@@ -1,18 +1,18 @@
 <div align="center">
 
-# ryzen-tdp-manager
+# ryzen-power-manager
 
 **Power, thermal and CPU tuning for AMD Ryzen mobile APUs on Linux.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/isaiah76/ryzen-tdp-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/isaiah76/ryzen-tdp-manager/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/isaiah76/ryzen-tdp-manager?style=flat-square&label=release)](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/isaiah76/ryzen-power-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/isaiah76/ryzen-power-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/isaiah76/ryzen-power-manager?style=flat-square&label=release)](https://github.com/isaiah76/ryzen-power-manager/releases/latest)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square&logo=linux&logoColor=white)](https://github.com/isaiah76/ryzen-tdp-manager)
+[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square&logo=linux&logoColor=white)](https://github.com/isaiah76/ryzen-power-manager)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-lightgrey?style=flat-square)](LICENSE-MIT)
 
 <br />
 
-[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/isaiah76/ryzen-tdp-manager/releases/latest)
+[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/isaiah76/ryzen-power-manager/releases/latest)
 
 </div>
 
@@ -23,7 +23,7 @@ A small daemon that tunes AMD Ryzen laptop chips on Linux. Each profile sets pow
 ## Install
 
 ```sh
-curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
 > **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
@@ -33,7 +33,7 @@ curl -fsSL https://github.com/isaiah76/ryzen-tdp-manager/releases/latest/downloa
 
 **Arch PKGBUILD:** `cd packaging && makepkg -si`
 
-**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-tdp-manager-x86_64-linux.tar.gz`. That tarball leaves out `tdp-gui`. To include it, build with `packaging/make-gui-tarball.sh` instead (`tdp-gui` needs Rust 1.88 or newer; everything else builds with 1.85).
+**Static tarball from source** (needs the `x86_64-unknown-linux-musl` Rust target): `packaging/make-tarball.sh`, then `bash install.sh dist/ryzen-power-manager-x86_64-linux.tar.gz`. That tarball leaves out `tdp-gui`. To include it, build with `packaging/make-gui-tarball.sh` instead (`tdp-gui` needs Rust 1.88 or newer; everything else builds with 1.85).
 
 **Uninstall:** `sudo tdpctl uninstall`, or **Uninstall** under Settings in `tdp-gui`. Either one stops the service and removes the programs, the config, the saved state and the `tdp` group. On Arch it removes the pacman package.
 
@@ -60,7 +60,7 @@ The tray starts at login through the `tdp-tray.service` user unit, on desktops t
 
 ## Configuration
 
-The config lives at `/etc/ryzen-tdp-manager/config.toml`. Edit it as root, then run `tdpctl check-config && tdpctl reload`.
+The config lives at `/etc/ryzen-power-manager/config.toml`. Edit it as root, then run `tdpctl check-config && tdpctl reload`.
 
 ```toml
 [daemon]

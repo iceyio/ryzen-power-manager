@@ -1,6 +1,6 @@
 [package]
 name = "tdp-tray"
-description = "ryzen-tdp-manager system tray (StatusNotifierItem)"
+description = "ryzen-power-manager system tray (StatusNotifierItem)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

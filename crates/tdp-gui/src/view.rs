@@ -271,7 +271,7 @@ fn dialog_layer<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             ("Logs", body, b, 720)
         }
         Dialog::Uninstall => (
-            "Uninstall Ryzen TDP Manager?",
+            "Uninstall Ryzen Power Manager?",
             text("This removes the app, the service and your settings.").into(),
             vec![
                 btn("Cancel".into(), secondary_button, Message::CloseDialog),
