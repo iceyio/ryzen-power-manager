@@ -18,6 +18,6 @@ override_dh_auto_install:
 override_dh_auto_clean:
 	rm -rf target
 
-# The vendored crates' Cargo.toml.orig files are checksummed; keep them.
+# Cargo checksums every vendored file, *.orig ones included; keep them.
 override_dh_clean:
-	dh_clean -XCargo.toml.orig
+	dh_clean -Xvendor/

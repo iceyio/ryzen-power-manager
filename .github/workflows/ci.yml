@@ -134,7 +134,6 @@ jobs:
           - registry.opensuse.org/opensuse/tumbleweed:latest
           - registry.opensuse.org/opensuse/leap:16.0
           - public.ecr.aws/docker/library/debian:trixie
-          - public.ecr.aws/docker/library/ubuntu:24.04
           - public.ecr.aws/docker/library/ubuntu:latest
           - quay.io/archlinux/archlinux:latest
     container: ${{ matrix.image }}

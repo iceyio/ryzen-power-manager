@@ -6,13 +6,6 @@
 #        packaging/obs/build.sh install DESTDIR
 set -eu
 
-# Ubuntu ships newer Rust beside the default one as rust-1.NN.
-# shellcheck disable=SC2012 # plain directory names; ls sorts them by version
-for d in $(ls -d /usr/lib/rust-1.* 2>/dev/null | sort -t. -k2 -n); do
-  PATH=$d/bin:$PATH
-done
-export PATH
-
 # tdp-gui needs Rust 1.88; an older Rust (Debian 13) builds the rest.
 gui() {
   minor=$(rustc -V | sed -n 's/^rustc 1\.\([0-9]*\).*/\1/p')
