@@ -1,0 +1,17 @@
+Source: ryzen-power-manager
+Section: utils
+Priority: optional
+Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), cargo, rustc, cmake, g++, pkg-config, libpci-dev
+Standards-Version: 4.7.0
+Homepage: https://github.com/iceyio/ryzen-power-manager
+Rules-Requires-Root: no
+
+Package: ryzen-power-manager
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, systemd, polkitd | policykit-1
+Recommends: pkexec | policykit-1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libx11-6, libxcursor1, libxi6, libxrandr2, libvulkan1
+Description: Power limits, tray and settings window for AMD Ryzen mobile APUs
+ A daemon (tdpd) that sets power limits on AMD Ryzen mobile APUs, with a CLI
+ (tdpctl), a tray icon and a settings window (tdp-gui, where the distribution's
+ Rust is 1.88 or newer). Bundles ryzenadj in /usr/libexec/ryzen-power-manager.

@@ -1,0 +1,5 @@
+# tdpctl's pkexec action (auth_admin_keep) is not on openSUSE's polkit list.
+addFilter("polkit-untracked-privilege")
+addFilter("polkit-unauthorized-privilege")
+# Rust binaries are linked statically against their crates.
+addFilter("statically-linked-binary")

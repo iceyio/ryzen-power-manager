@@ -1,0 +1,9 @@
+Format: 1.0
+Source: ryzen-power-manager
+Binary: ryzen-power-manager
+Architecture: amd64
+Version: @VERSION@-1
+Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
+Homepage: https://github.com/iceyio/ryzen-power-manager
+Build-Depends: debhelper-compat (= 13), cargo, rustc, cmake, g++, pkg-config, libpci-dev
+DEBTRANSFORM-TAR: ryzen-power-manager-@VERSION@.tar.xz

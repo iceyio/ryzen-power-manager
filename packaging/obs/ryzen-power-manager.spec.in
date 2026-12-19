@@ -1,0 +1,74 @@
+# Fedora and openSUSE recipe for the Open Build Service. make-obs-sources.sh
+# fills in the version and the scriptlets from packaging/pkg-scripts.
+%global debug_package %{nil}
+
+Name:           ryzen-power-manager
+Version:        @VERSION@
+Release:        0
+Summary:        Power limits, tray and settings window for AMD Ryzen mobile APUs
+License:        (MIT OR Apache-2.0) AND LGPL-3.0-only
+URL:            https://github.com/iceyio/ryzen-power-manager
+Source0:        %{name}-%{version}.tar.xz
+Source1:        %{name}-rpmlintrc
+ExclusiveArch:  x86_64
+BuildRequires:  cargo
+BuildRequires:  rust >= 1.88
+BuildRequires:  cmake
+BuildRequires:  gcc
+BuildRequires:  gcc-c++
+BuildRequires:  make
+BuildRequires:  pkgconfig(libpci)
+BuildRequires:  systemd-rpm-macros
+Requires:       polkit
+Requires:       systemd
+# tdp-gui loads these at run time.
+Recommends:     libxkbcommon.so.0()(64bit)
+Recommends:     libwayland-client.so.0()(64bit)
+Recommends:     libwayland-cursor.so.0()(64bit)
+Recommends:     libX11.so.6()(64bit)
+Recommends:     libXcursor.so.1()(64bit)
+Recommends:     libXi.so.6()(64bit)
+Recommends:     libXrandr.so.2()(64bit)
+Recommends:     libvulkan.so.1()(64bit)
+
+%description
+ryzen-power-manager sets power limits on AMD Ryzen mobile APUs through a
+daemon (tdpd), with a CLI (tdpctl), a tray icon and a settings window. It
+bundles ryzenadj in /usr/libexec/ryzen-power-manager.
+
+%prep
+%autosetup
+
+%build
+packaging/obs/build.sh build
+
+%install
+packaging/obs/build.sh install %{buildroot}
+
+%post
+@POSTINSTALL@
+
+%preun
+@PREREMOVE@
+
+%postun
+@POSTREMOVE@
+
+%files
+%license LICENSE-MIT LICENSE-APACHE
+%doc README.md
+%{_bindir}/tdpd
+%{_bindir}/tdpctl
+%{_bindir}/tdp-tray
+%{_bindir}/tdp-gui
+/usr/libexec/ryzen-power-manager
+%{_unitdir}/tdpd.service
+%{_userunitdir}/tdp-tray.service
+%{_sysusersdir}/ryzen-power-manager.conf
+%dir %{_sysconfdir}/ryzen-power-manager
+%config(noreplace) %{_sysconfdir}/ryzen-power-manager/config.toml
+%config %{_sysconfdir}/xdg/autostart/tdp-tray.desktop
+%{_datadir}/applications/tdp-gui.desktop
+%{_datadir}/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy
+%{_datadir}/icons/hicolor/256x256/apps/ryzen-power-manager.png
+%{_docdir}/%{name}

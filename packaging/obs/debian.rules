@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+# The maintainer scripts start nothing: tdpctl repair enables tdpd.
+%:
+	dh $@
+
+override_dh_auto_configure:
+override_dh_auto_test:
+override_dh_dwz:
+override_dh_installsystemd:
+override_dh_installsystemduser:
+
+override_dh_auto_build:
+	packaging/obs/build.sh build
+
+override_dh_auto_install:
+	packaging/obs/build.sh install debian/ryzen-power-manager
+
+override_dh_auto_clean:
+	rm -rf target
