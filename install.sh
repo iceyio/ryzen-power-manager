@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Installs ryzen-power-manager from the latest GitHub release on a systemd Linux
-# distribution: the pacman package on Arch and its derivatives, static
-# binaries under /usr/local everywhere else (Debian, Ubuntu, Fedora, openSUSE
-# and their derivatives can also have ryzenadj built for them).
+# distribution: the pacman package on Arch and its derivatives, the .deb with
+# apt (Debian, Ubuntu), the .rpm with dnf or zypper (Fedora, openSUSE), and
+# static binaries under /usr/local everywhere else.
 #
-# It installs ryzenadj if it is missing (from the AUR on Arch, otherwise built
-# from a pinned, checksummed source release), adds you to the 'tdp' group,
-# checks that ryzenadj can reach the SMU, starts the tdpd service and runs
-# 'tdpctl repair' (which offers to add iomem=relaxed to the boot loader). Run
-# it as your normal user; it uses sudo.
+# The .deb and .rpm include ryzenadj. Elsewhere it installs ryzenadj if it is
+# missing: from the AUR on Arch, otherwise built from a pinned, checksummed
+# source release (packaging/make-packages.sh bundles the same pin). Then it
+# adds you to the 'tdp' group, checks that ryzenadj can reach the SMU, starts
+# the tdpd service and runs 'tdpctl repair' (which offers to add iomem=relaxed
+# to the boot loader). Run it as your normal user; it uses sudo.
 #
 # Usage: curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
-#    or: bash install.sh [ryzen-power-manager-x86_64.pkg.tar.zst | ryzen-power-manager-x86_64-linux.tar.gz]
+#    or: bash install.sh [ryzen-power-manager-x86_64.{pkg.tar.zst,deb,rpm} | ryzen-power-manager-x86_64-linux.tar.gz]
 set -euo pipefail
 
 RELEASE_URL=https://github.com/isaiah76/ryzen-power-manager/releases/latest/download
@@ -142,6 +143,46 @@ install_arch_package() {
   fi
 }
 
+# Removes a tarball install (from before the .deb and .rpm) ahead of a package:
+# its unit in /etc/systemd/system would override the package's, and its
+# binaries would come first on PATH. Keeps the config and ryzenadj.
+remove_tarball_install() {
+  [[ -e $PREFIX/bin/tdpd ]] || return 0
+  say "Removing the old install under $PREFIX"
+  sudo systemctl disable tdpd.service || true
+  sudo systemctl --global disable tdp-tray.service || true
+  sudo rm -f "$PREFIX"/bin/{tdpd,tdpctl,tdp-tray,tdp-gui} \
+    /etc/systemd/system/tdpd.service /etc/systemd/user/tdp-tray.service \
+    /etc/sysusers.d/ryzen-power-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
+    "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-power-manager.png" \
+    "$PREFIX/share/applications/tdp-gui.desktop"
+  sudo systemctl daemon-reload
+  hash -r
+}
+
+# Installs a .deb or .rpm with the system's package manager. An existing
+# config is kept: apt is told to keep it, rpm saves the new one as .rpmnew.
+install_native_package() {
+  local pkg
+  pkg=$(realpath "$1")
+  remove_tarball_install
+  say "Installing the package"
+  case $pkg in
+  *.deb)
+    sudo apt-get update
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$pkg"
+    ;;
+  *.rpm)
+    if command -v dnf >/dev/null; then
+      sudo dnf install -y "$pkg"
+    else
+      sudo zypper --non-interactive install --allow-unsigned-rpm "$pkg"
+    fi
+    ;;
+  esac
+}
+
 # Installs the release tarball's files under $PREFIX and /etc.
 # Moves an install from before 2.0.0, when the project was ryzen-tdp-manager.
 migrate_old_name() {
@@ -266,6 +307,14 @@ main() {
       download_release ryzen-power-manager-x86_64.pkg.tar.zst "$file"
     fi
     install_arch_package "$file" "$work"
+  elif [[ $file == *.deb || $file == *.rpm || (-z $file && $(package_manager) =~ ^(apt-get|dnf|zypper)$) ]]; then
+    if [[ -z $file ]]; then
+      local ext=rpm
+      [[ $(package_manager) != apt-get ]] || ext=deb
+      file=$work/ryzen-power-manager-x86_64.$ext
+      download_release "ryzen-power-manager-x86_64.$ext" "$file"
+    fi
+    install_native_package "$file"
   else
     ensure_ryzenadj "$work"
     local gui=
@@ -290,7 +339,8 @@ main() {
 
   say "Checking that ryzenadj can reach the SMU"
   local ryzenadj info
-  ryzenadj=$(command -v ryzenadj)
+  ryzenadj=/usr/libexec/ryzen-power-manager/ryzenadj
+  [[ -x $ryzenadj ]] || ryzenadj=$(command -v ryzenadj)
   info=$(sudo "$ryzenadj" --info 2>&1 || true)
   if ! grep -qi 'STAPM LIMIT' <<<"$info" && [[ ! -d /sys/kernel/ryzen_smu_drv ]] && PATH="$PATH:$SBIN_DIRS" modinfo ryzen_smu >/dev/null 2>&1; then
     PATH="$PATH:$SBIN_DIRS" sudo modprobe ryzen_smu 2>/dev/null || true

@@ -324,7 +324,7 @@ fn missing_ok(res: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
 /// removes that package. Asked in order; no owner means a tarball install.
 const PACKAGE_MANAGERS: &[(&str, &[&str], &str, &[&str])] = &[
     ("pacman", &["-Qqo"], "pacman", &["-Rn", "--noconfirm"]),
-    ("dpkg-query", &["-S"], "dpkg", &["--remove"]),
+    ("dpkg-query", &["-S"], "dpkg", &["--purge"]),
     (
         "rpm",
         &["-qf", "--queryformat", "%{NAME}\n"],
@@ -1061,7 +1061,7 @@ mod tests {
                     true,
                     "ryzen-power-manager: /usr/local/bin/tdpctl",
                 ),
-                "dpkg --remove ryzen-power-manager",
+                "dpkg --purge ryzen-power-manager",
             ),
             (
                 ("rpm -qf", true, "ryzen-power-manager\n"),

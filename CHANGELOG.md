@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `.deb` and `.rpm` packages for Debian, Ubuntu, Fedora and openSUSE, built
+  on glibc 2.35 with `ryzenadj` bundled in `/usr/libexec/ryzen-power-manager`
+  (its source is attached to each release). `install.sh` uses them with apt,
+  dnf or zypper, replacing an earlier tarball install under `/usr/local`, and
+  CI installs them in each distro's container.
+- `tdpd` runs the bundled `ryzenadj` when it is there, else `ryzenadj` on
+  `PATH`.
+- `tdpctl uninstall` removes a `.deb` with `dpkg --purge` and an `.rpm` with
+  `rpm -e`; before, it treated them as tarball installs.
+
 ### Fixed
 
 - `tdpd`: A closed `tdp-tray` connection now frees its subscriber slot within

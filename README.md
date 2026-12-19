@@ -36,6 +36,15 @@ A desktop app, system tray, CLI, and background daemon for tuning AMD Ryzen lapt
 curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
+The installer uses the Arch package, the `.deb` on Debian and Ubuntu, or the `.rpm` on Fedora and openSUSE (both include `ryzenadj`), and installs static binaries elsewhere. To install a package by hand, download it from the [latest release](https://github.com/isaiah76/ryzen-power-manager/releases/latest), then:
+
+```sh
+sudo apt install ./ryzen-power-manager-x86_64.deb                         # Debian, Ubuntu
+sudo dnf install ./ryzen-power-manager-x86_64.rpm                         # Fedora
+sudo zypper install --allow-unsigned-rpm ./ryzen-power-manager-x86_64.rpm  # openSUSE
+sudo tdpctl repair   # start tdpd and join the tdp group
+```
+
 > **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
@@ -45,6 +54,13 @@ curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/downl
 
 ```sh
 cd packaging && makepkg -si
+```
+
+**Debian, Ubuntu, Fedora, openSUSE (.deb and .rpm, Rust 1.88+):** needs `cmake`, `pkg-config` and the libpci headers; downloads `ryzenadj` and `nfpm`.
+
+```sh
+packaging/make-packages.sh
+bash install.sh dist/ryzen-power-manager-x86_64.deb   # or .rpm
 ```
 
 **Other distros (tarball):**

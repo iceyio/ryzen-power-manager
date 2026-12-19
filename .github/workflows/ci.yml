@@ -19,7 +19,7 @@ jobs:
       - run: cargo build --locked && tests/smoke.sh
       - run: tests/install-checksum.sh
       - run: tests/install-gui.sh
-      - run: shellcheck -x install.sh tests/*.sh packaging/*.sh tests/fake-ryzenadj
+      - run: shellcheck -x install.sh tests/*.sh packaging/*.sh packaging/pkg-scripts/*.sh tests/fake-ryzenadj
 
   tarball:
     runs-on: ubuntu-latest
@@ -66,6 +66,49 @@ jobs:
         with:
           name: tarball
       - run: tests/install-distro.sh ryzen-power-manager-x86_64-linux.tar.gz
+
+  # The .deb and .rpm, built on the oldest glibc they support.
+  packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libpci-dev
+      - run: packaging/make-packages.sh .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            ryzen-power-manager-x86_64.deb
+            ryzen-power-manager-x86_64.rpm
+
+  # install.sh's package path, and uninstall, on each distro it covers.
+  package-install:
+    needs: packages
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - public.ecr.aws/docker/library/debian:stable
+          - public.ecr.aws/docker/library/ubuntu:22.04
+          - public.ecr.aws/docker/library/ubuntu:latest
+          - quay.io/fedora/fedora:latest
+          - registry.opensuse.org/opensuse/leap:latest
+          - registry.opensuse.org/opensuse/tumbleweed:latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+      - run: |
+          if command -v apt-get >/dev/null; then
+            tests/install-package.sh ryzen-power-manager-x86_64.deb
+          else
+            tests/install-package.sh ryzen-power-manager-x86_64.rpm
+          fi
 
   msrv:
     runs-on: ubuntu-latest

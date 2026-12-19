@@ -1,0 +1,101 @@
+# The .deb and .rpm, built by packaging/make-packages.sh, which sets VERSION
+# and puts the built binaries in target/pkg-stage. Paths are relative to the
+# repository root.
+name: ryzen-power-manager
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
+description: |-
+  Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs.
+  Includes ryzenadj (LGPL-3.0) in /usr/libexec/ryzen-power-manager.
+homepage: https://github.com/isaiah76/ryzen-power-manager
+license: MIT OR Apache-2.0, ryzenadj LGPL-3.0
+
+contents:
+  - src: target/pkg-stage/tdpd
+    dst: /usr/bin/tdpd
+    file_info: {mode: 0755}
+  - src: target/pkg-stage/tdpctl
+    dst: /usr/bin/tdpctl
+    file_info: {mode: 0755}
+  - src: target/pkg-stage/tdp-tray
+    dst: /usr/bin/tdp-tray
+    file_info: {mode: 0755}
+  - src: target/pkg-stage/tdp-gui
+    dst: /usr/bin/tdp-gui
+    file_info: {mode: 0755}
+  - src: target/pkg-stage/ryzenadj
+    dst: /usr/libexec/ryzen-power-manager/ryzenadj
+    file_info: {mode: 0755}
+  - src: packaging/tdpd.service
+    dst: /usr/lib/systemd/system/tdpd.service
+  - src: packaging/tdp-tray.service
+    dst: /usr/lib/systemd/user/tdp-tray.service
+  - src: packaging/tdp.sysusers
+    dst: /usr/lib/sysusers.d/ryzen-power-manager.conf
+  - src: packaging/config.toml
+    dst: /etc/ryzen-power-manager/config.toml
+    type: config|noreplace
+  - src: packaging/tdp-tray.desktop
+    dst: /etc/xdg/autostart/tdp-tray.desktop
+  - src: packaging/tdp-gui.desktop
+    dst: /usr/share/applications/tdp-gui.desktop
+  - src: packaging/io.github.isaiah76.ryzen-power-manager.policy
+    dst: /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy
+  - src: crates/tdp-tray/assets/ryzen-power-manager.png
+    dst: /usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png
+  - src: README.md
+    dst: /usr/share/doc/ryzen-power-manager/README.md
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/ryzen-power-manager/LICENSE-MIT
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/ryzen-power-manager/LICENSE-APACHE
+  - src: target/pkg-stage/ryzenadj-LICENSE
+    dst: /usr/share/doc/ryzen-power-manager/ryzenadj-LICENSE
+
+scripts:
+  postinstall: packaging/pkg-scripts/postinstall.sh
+  preremove: packaging/pkg-scripts/preremove.sh
+  postremove: packaging/pkg-scripts/postremove.sh
+
+# Built on glibc 2.35 (Ubuntu 22.04). tdp-gui loads the graphics libraries at
+# run time, so they are recommendations, as on Arch.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libpci3
+      - libudev1
+      - systemd
+      - polkitd | policykit-1
+    recommends:
+      - pkexec | policykit-1
+      - libxkbcommon0
+      - libwayland-client0
+      - libwayland-cursor0
+      - libx11-6
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - libvulkan1
+  rpm:
+    depends:
+      - glibc >= 2.35
+      - libpci.so.3()(64bit)
+      - libudev.so.1()(64bit)
+      - systemd
+      - polkit
+    recommends:
+      - libxkbcommon.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-cursor.so.0()(64bit)
+      - libX11.so.6()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrandr.so.2()(64bit)
+      - libvulkan.so.1()(64bit)

@@ -63,8 +63,25 @@ jobs:
           name: gui-tarball
           path: ryzen-power-manager-gui-x86_64-linux.tar.gz
 
+  # The .deb and .rpm, built on the oldest glibc they support.
+  packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libpci-dev
+      - name: Build the .deb and .rpm, with ryzenadj and its source
+        run: packaging/make-packages.sh .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            ryzen-power-manager-x86_64.deb
+            ryzen-power-manager-x86_64.rpm
+            ryzenadj-*-source.tar.gz
+
   release:
-    needs: [package, tarball, gui-tarball]
+    needs: [package, tarball, gui-tarball, packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +94,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gui-tarball
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -89,8 +109,9 @@ jobs:
             on { print }
           ' CHANGELOG.md >notes.md
           # install.sh checks its downloads against this.
-          sha256sum ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz \
-            ryzen-power-manager-gui-x86_64-linux.tar.gz install.sh >SHA256SUMS
+          assets=(ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz
+            ryzen-power-manager-gui-x86_64-linux.tar.gz ryzen-power-manager-x86_64.deb
+            ryzen-power-manager-x86_64.rpm ryzenadj-*-source.tar.gz install.sh)
+          sha256sum "${assets[@]}" >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md \
-            ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz \
-            ryzen-power-manager-gui-x86_64-linux.tar.gz install.sh SHA256SUMS
+            "${assets[@]}" SHA256SUMS
