@@ -76,6 +76,27 @@ sed 's/^force = false/force = true/' /etc/ryzen-power-manager/config.toml >"$wor
 tdpctl check-config "$work/forced.toml" || fail "installed config is invalid"
 [[ " $(id -nG alice) " == *" tdp "* ]] || fail "the install did not add alice to the tdp group"
 
+# The fresh-install script with systemd faked: tdpd starts only when check-config passes.
+if command -v dpkg >/dev/null; then
+  cp /var/lib/dpkg/info/ryzen-power-manager.postinst "$work/postinst"
+  fresh_args=(configure '')
+else
+  rpm -q --qf '%{POSTIN}' ryzen-power-manager >"$work/postinst"
+  fresh_args=(1)
+fi
+mkdir -p "$work/fake-bin" /run/systemd/system
+printf '#!/bin/sh\necho "$*" >>"%s/systemctl.log"\n' "$work" >"$work/fake-bin/systemctl"
+chmod +x "$work/fake-bin/systemctl"
+out=$(PATH="$work/fake-bin:$PATH" sh "$work/postinst" "${fresh_args[@]}" 2>&1)
+! grep -q 'enable --now tdpd' "$work/systemctl.log" || fail "tdpd started on an unsupported CPU"
+grep -q 'sudo tdpctl repair' <<<"$out" || fail "no repair hint when tdpd cannot start: $out"
+cp -a "$CONFIG" "$work/config.saved"
+cp "$work/forced.toml" "$CONFIG"
+PATH="$work/fake-bin:$PATH" sh "$work/postinst" "${fresh_args[@]}" >/dev/null 2>&1
+cp -a "$work/config.saved" "$CONFIG"
+grep -q 'enable --now tdpd.service' "$work/systemctl.log" || fail "tdpd not started on a supported CPU"
+rmdir /run/systemd/system
+
 # A reinstall runs the upgrade path, which adds no one.
 SUDO_UID=$(id -u bob) SUDO_USER=bob
 if command -v apt-get >/dev/null; then

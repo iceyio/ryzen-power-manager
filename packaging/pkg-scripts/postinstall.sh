@@ -28,7 +28,8 @@ if [ -n "$fresh" ]; then
   # The user who ran sudo or pkexec, picked as `tdpctl repair` picks it.
   uid=${PKEXEC_UID:-${SUDO_UID:-0}}
   user=
-  [ "$uid" = 0 ] || user=$(id -nu "$uid" 2>/dev/null) || true
+  # Only a plain positive number: "00" or a name must not reach id -nu.
+  [ "$uid" -gt 0 ] 2>/dev/null && user=$(id -nu "$uid" 2>/dev/null) || true
   if [ -n "$user" ] && gpasswd -a "$user" tdp >/dev/null; then
     echo "ryzen-power-manager: added $user to the 'tdp' group; log out and back in to use it."
   else

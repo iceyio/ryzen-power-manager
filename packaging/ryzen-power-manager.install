@@ -29,7 +29,8 @@ post_install() {
   systemd-sysusers ryzen-power-manager.conf
   # The user who ran sudo or pkexec, picked as `tdpctl repair` picks it.
   local uid=${PKEXEC_UID:-${SUDO_UID:-0}} user='' setup=''
-  [[ $uid == 0 ]] || user=$(id -nu "$uid" 2>/dev/null)
+  # Only a plain positive number: "00" or a name must not reach id -nu.
+  [[ $uid =~ ^[1-9][0-9]*$ ]] && user=$(id -nu "$uid" 2>/dev/null)
   if [[ -n $user ]] && gpasswd -a "$user" tdp >/dev/null; then
     echo "==> Added $user to the 'tdp' group; log out and back in to use it."
   else
