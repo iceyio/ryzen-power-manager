@@ -253,6 +253,12 @@ pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
     find_in_dirs(name, &with_system_dirs(path_var))
 }
 
+/// Whether `root` is NixOS, where configuration.nix owns the service, the
+/// groups and the kernel parameters.
+pub fn nixos(root: &Path) -> bool {
+    root.join("etc/NIXOS").exists()
+}
+
 /// Whether `iomem=relaxed` can be added to the boot loader: `grubby`, or
 /// `/etc/default/grub` under `root` plus a tool that regenerates GRUB's config.
 /// Looks only in `path_var`: callers add [`with_system_dirs`] when they want it.

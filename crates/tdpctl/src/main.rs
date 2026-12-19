@@ -395,12 +395,19 @@ fn repair(yes: bool) -> anyhow::Result<ExitCode> {
         Ok(Response::Status(s)) => s.limits_ok(),
         _ => None,
     };
-    let applies = boot_fix_applies(access, limits_ok, paths.can_edit_boot());
-    let kernel_param = boot_fix_consent(applies, yes, std::io::stdin().is_terminal(), || {
-        confirm(
-            "Add iomem=relaxed to the boot loader? It lets root map more physical memory through /dev/mem.",
-        )
-    })?;
+    let nixos = tdp_core::health::nixos(&paths.root);
+    let applies = boot_fix_applies(access, limits_ok, nixos || paths.can_edit_boot());
+    // On NixOS repair only says what to set in configuration.nix, so there is
+    // nothing to consent to, and the GRUB hint below must not show.
+    let kernel_param = if nixos {
+        applies
+    } else {
+        boot_fix_consent(applies, yes, std::io::stdin().is_terminal(), || {
+            confirm(
+                "Add iomem=relaxed to the boot loader? It lets root map more physical memory through /dev/mem.",
+            )
+        })?
+    };
     let fixed = admin::repair(
         &paths,
         user.as_deref().map_err(String::as_str),

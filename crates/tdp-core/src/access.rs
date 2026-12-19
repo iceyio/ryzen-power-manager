@@ -102,11 +102,12 @@ fn grubby_info() -> String {
         .unwrap_or_default()
 }
 
+const WHY: &str = "iomem=relaxed is still set; it lets root map more physical memory \
+                   through /dev/mem. If nothing else needs it, remove it:";
+
 /// Uninstall leaves `iomem=relaxed` alone: the user may need it for
 /// something else. Says how to remove it, or `None` when it is not set.
 pub fn iomem_note(cmdline: &str, grub_default: &str, grubby_args: &str) -> Option<String> {
-    const WHY: &str = "iomem=relaxed is still set; it lets root map more physical memory \
-                       through /dev/mem. If nothing else needs it, remove it:";
     let in_grubby = grubby_args
         .lines()
         .filter(|l| l.trim_start().starts_with("args="))
@@ -126,6 +127,14 @@ pub fn iomem_note(cmdline: &str, grub_default: &str, grubby_args: &str) -> Optio
 /// [`iomem_note`] for the files under `root` (`/` in production).
 pub fn iomem_note_at(root: &Path) -> Option<String> {
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
+    if crate::health::nixos(root) {
+        return has_param(&read("proc/cmdline")).then(|| {
+            format!(
+                "{WHY} delete services.ryzen-power-manager.iomemRelaxed (or iomem=relaxed in \
+                 boot.kernelParams) from configuration.nix, then run nixos-rebuild switch"
+            )
+        });
+    }
     iomem_note(
         &read("proc/cmdline"),
         &read("etc/default/grub"),
@@ -374,5 +383,20 @@ mod tests {
             None
         );
         assert_eq!(iomem_note("ro iomem=relaxedx", "", "args=\"ro\""), None);
+    }
+
+    #[test]
+    fn iomem_note_on_nixos_points_at_configuration_nix() {
+        let root = std::env::temp_dir().join(format!("tdp-core-nixos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/NIXOS"), "").unwrap();
+        std::fs::write(root.join("proc/cmdline"), "quiet\n").unwrap();
+        assert_eq!(iomem_note_at(&root), None);
+        std::fs::write(root.join("proc/cmdline"), "quiet iomem=relaxed\n").unwrap();
+        let note = iomem_note_at(&root).unwrap();
+        assert!(note.contains("from configuration.nix"), "{note}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

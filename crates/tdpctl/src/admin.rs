@@ -137,7 +137,9 @@ fn replacement(old: Option<Config>, class: CpuClass) -> String {
 
 /// Fixes the config, the service and the group, in that order. Returns one
 /// line per fix. Stops at the first fix that fails. `user` is who to add to
-/// the tdp group, or why that is skipped.
+/// the tdp group, or why that is skipped. On NixOS, configuration.nix owns
+/// the service, the groups and the boot loader, so for those it adds a line
+/// saying what to set there instead.
 pub fn repair(
     p: &Paths,
     user: Result<&str, &str>,
@@ -147,6 +149,9 @@ pub fn repair(
     r: &mut dyn Runner,
 ) -> anyhow::Result<Vec<String>> {
     let mut done = Vec::new();
+    // Kept apart so errors list only real fixes as "fixed so far".
+    let mut manual = Vec::new();
+    let nixos = health::nixos(&p.root);
 
     let cfg_path = p.at(tdp_core::DEFAULT_CONFIG_PATH);
     let mut config_fixed = false;
@@ -176,7 +181,13 @@ pub fn repair(
         .run("systemctl", &["is-enabled", "--quiet", SERVICE])
         .context("cannot run systemctl is-enabled")?
         .0;
-    if !enabled {
+    if !enabled && nixos {
+        manual.push(format!(
+            "not fixed: {SERVICE} is not enabled; enable it with \
+             `services.ryzen-power-manager.enable = true;` in configuration.nix, \
+             then run `nixos-rebuild switch`"
+        ));
+    } else if !enabled {
         must(r, &done, "systemctl", &["enable", SERVICE])?;
         done.push(format!("enabled {SERVICE}"));
     }
@@ -184,8 +195,9 @@ pub fn repair(
         .run("systemctl", &["is-active", "--quiet", SERVICE])
         .context("cannot run systemctl is-active")?
         .0;
-    // A fixed config only takes effect after the daemon restarts.
-    if !active || config_fixed {
+    // A fixed config only takes effect after the daemon restarts. On NixOS
+    // a service that is not enabled has no unit to restart.
+    if (enabled || !nixos) && (!active || config_fixed) {
         must(r, &done, "systemctl", &["restart", SERVICE])?;
         done.push(format!("restarted {SERVICE}"));
     }
@@ -194,18 +206,36 @@ pub fn repair(
         Err(why) => done.push(format!("skipped the tdp group: {why}")),
         Ok(u) => {
             let etc_group = std::fs::read_to_string(p.at("/etc/group")).unwrap_or_default();
-            if !group_members(&etc_group, TDP_GROUP).iter().any(|m| m == u) {
+            let member = group_members(&etc_group, TDP_GROUP).iter().any(|m| m == u);
+            if !member && nixos {
+                // nixos-rebuild rewrites group members from configuration.nix.
+                manual.push(format!(
+                    "not fixed: {u} is not in the {TDP_GROUP} group; add \
+                     `users.users.{u}.extraGroups = [ \"{TDP_GROUP}\" ];` to configuration.nix, \
+                     then run `nixos-rebuild switch` and log in again"
+                ));
+            } else if !member {
                 // gpasswd finds the user through NSS; usermod needs them in /etc/passwd.
                 must(r, &done, "gpasswd", &["-a", u, TDP_GROUP])?;
                 done.push(format!("added {u} to the {TDP_GROUP} group"));
             }
         }
     }
+    if kernel_param && access == PowerAccess::NotSetUp && nixos {
+        manual.push(
+            "not fixed: power limits need iomem=relaxed; set \
+             `services.ryzen-power-manager.iomemRelaxed = true;` (or \
+             `boot.kernelParams = [ \"iomem=relaxed\" ];`) in configuration.nix, \
+             run `nixos-rebuild switch`, then restart the computer"
+                .into(),
+        );
+    }
     // The same rule as the Repair row: with no tool the row is not fixable.
-    if kernel_param && access == PowerAccess::NotSetUp && p.can_edit_boot() {
+    if kernel_param && access == PowerAccess::NotSetUp && !nixos && p.can_edit_boot() {
         let line = enable_power_access_after(p, &done, r)?;
         done.push(line);
     }
+    done.extend(manual);
     Ok(done)
 }
 
@@ -358,6 +388,12 @@ fn owner_name(out: &str, exe: &str) -> anyhow::Result<String> {
 /// package owns it. Stops at the first step that fails; tdpctl goes last, so running it
 /// again finishes the job.
 pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()> {
+    if health::nixos(&p.root) {
+        bail!(
+            "on NixOS, remove services.ryzen-power-manager from configuration.nix \
+             and run nixos-rebuild switch"
+        );
+    }
     step(
         r,
         "systemctl",
@@ -998,6 +1034,57 @@ mod tests {
         p
     }
 
+    #[test]
+    fn repair_on_nixos_points_at_configuration_nix() {
+        let p = boot_root("nixos", Some(OLD_GRUB), &["grubby", "update-grub"]);
+        std::fs::write(p.at("/etc/NIXOS"), "").unwrap();
+        std::fs::write(p.at("/etc/group"), "tdp:x:964:\n").unwrap();
+        let mut r = FakeRunner {
+            disabled: true,
+            inactive: true,
+            ..Default::default()
+        };
+        let lines = repair(
+            &p,
+            Ok("isaiah"),
+            CpuClass::U,
+            true,
+            PowerAccess::NotSetUp,
+            &mut r,
+        )
+        .unwrap();
+        assert_eq!(
+            r.calls,
+            [
+                "systemctl is-enabled --quiet tdpd.service",
+                "systemctl is-active --quiet tdpd.service"
+            ]
+        );
+        assert_eq!(read(&p, GRUB), OLD_GRUB);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0], "wrote the default config");
+        assert!(lines[1].contains("`services.ryzen-power-manager.enable = true;`"));
+        assert!(lines[2].contains("`users.users.isaiah.extraGroups = [ \"tdp\" ];`"));
+        assert!(lines[3].contains("`services.ryzen-power-manager.iomemRelaxed = true;`"));
+
+        // An enabled but stopped service still restarts.
+        let mut r = FakeRunner {
+            inactive: true,
+            ..Default::default()
+        };
+        repair(
+            &p,
+            Ok("isaiah"),
+            CpuClass::U,
+            false,
+            PowerAccess::Available,
+            &mut r,
+        )
+        .unwrap();
+        assert!(r.calls.contains(&"systemctl restart tdpd.service".into()));
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
     const EXE: &str = "/usr/local/bin/tdpctl";
 
     /// Replies for a tarball install: no package manager owns tdpctl.
@@ -1007,6 +1094,20 @@ mod tests {
             ("dpkg-query -S", false, "no path found matching pattern"),
             ("rpm -qf", false, "file is not owned by any package"),
         ]
+    }
+
+    #[test]
+    fn uninstall_refuses_on_nixos() {
+        let p = installed("un-nixos");
+        std::fs::write(p.at("/etc/NIXOS"), "").unwrap();
+        let mut r = FakeRunner::default();
+        let err = uninstall(&p, Path::new(EXE), &mut r).unwrap_err();
+        assert!(err.to_string().contains("configuration.nix"), "{err}");
+        assert!(r.calls.is_empty(), "{:?}", r.calls);
+        for f in TARBALL_FILES.iter().chain(REMOVED_DIRS) {
+            assert!(p.at(f).exists(), "{f} was removed");
+        }
+        std::fs::remove_dir_all(&p.root).unwrap();
     }
 
     #[test]
