@@ -6,10 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `tdpd`: A closed `tdp-tray` connection now frees its subscriber slot within
+  30 s. Before, it stayed until the daemon state next changed, so after 8 tray
+  restarts on a docked laptop the tray reported "too many subscribers".
+- `tdpd`: `state.json` is flushed to disk before it replaces the old file, so
+  a power loss can no longer leave it empty and reset the pinned profile and
+  stock CPU values.
+
 ### Changed
 
 - `install.sh`: Now runs `tdpctl repair` to add `iomem=relaxed`, replacing its
   own GRUB and grubby code, so one GRUB editor is left instead of two.
+- `tdpctl uninstall` and the Uninstall dialog in `tdp-gui` now say when
+  `iomem=relaxed` is still set and how to remove it.
+- `tdpd`: Each socket client is served on its own thread again, replacing the
+  worker pool; `ryzenadj` runs again with thread-drained pipes instead of
+  `pidfd` and `poll`.
+- Release workflow actions are pinned to commits, and the PKGBUILD carries
+  the source checksum.
 
 ## [2.1.0] - 2026-12-17
 
