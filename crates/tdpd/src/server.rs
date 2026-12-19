@@ -1,15 +1,15 @@
 //! The Unix socket. One request per connection; requests are handed to the
 //! event loop over a channel so all state lives on one thread.
 
-use std::collections::VecDeque;
 use std::ffi::CString;
 use std::io::{self, BufReader};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 use tdp_core::ipc::{Request, Response, read_message, write_message};
 
@@ -17,7 +17,8 @@ pub const SOCKET_GROUP: &str = "tdp";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: usize = 16;
 const MAX_SUBSCRIBERS: usize = 8;
-const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often an idle subscriber is checked for a closed connection.
+const SUBSCRIBER_CHECK: Duration = Duration::from_secs(30);
 
 pub enum Job {
     Request(Request, Sender<Response>),
@@ -86,43 +87,15 @@ fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<ClientSlot> {
     None
 }
 
-struct PoolState {
-    queue: VecDeque<(UnixStream, ClientSlot)>,
-    idle_workers: usize,
-}
-
-struct WorkerPool {
-    state: Mutex<PoolState>,
-    cv: Condvar,
-    jobs: Sender<Job>,
-    active_subscribers: Arc<AtomicUsize>,
-    spawned_workers: Arc<AtomicUsize>,
-}
-
-/// Accepts connections on a background thread and serves each on a bounded,
-/// reusable worker pool, so a slow client cannot block the others and idle
-/// threads exit after `WORKER_IDLE_TIMEOUT`.
+/// Accepts connections on a background thread and serves each on its own
+/// thread, so a slow client cannot block the others.
 pub fn spawn(listener: UnixListener, jobs: Sender<Job>) {
     spawn_with_limit(listener, jobs, MAX_CLIENTS);
 }
 
-fn spawn_with_limit(
-    listener: UnixListener,
-    jobs: Sender<Job>,
-    max_clients: usize,
-) -> Arc<AtomicUsize> {
-    let spawned_workers = Arc::new(AtomicUsize::new(0));
+fn spawn_with_limit(listener: UnixListener, jobs: Sender<Job>, max_clients: usize) {
     let active = Arc::new(AtomicUsize::new(0));
-    let pool = Arc::new(WorkerPool {
-        state: Mutex::new(PoolState {
-            queue: VecDeque::new(),
-            idle_workers: 0,
-        }),
-        cv: Condvar::new(),
-        jobs,
-        active_subscribers: Arc::new(AtomicUsize::new(0)),
-        spawned_workers: Arc::clone(&spawned_workers),
-    });
+    let subscribers = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             match stream {
@@ -131,87 +104,45 @@ fn spawn_with_limit(
                         log::warn!("too many concurrent clients; dropping connection");
                         continue;
                     };
-                    dispatch_worker(&pool, s, slot);
+                    let jobs = jobs.clone();
+                    let subscribers = Arc::clone(&subscribers);
+                    if let Err(e) = std::thread::Builder::new().spawn(move || {
+                        if let Err(e) = serve(s, slot, &jobs, &subscribers) {
+                            log::debug!("client error: {e}");
+                        }
+                    }) {
+                        log::warn!("cannot spawn client thread: {e}");
+                    }
                 }
                 Err(e) => log::warn!("accept failed: {e}"),
             }
         }
     });
-    spawned_workers
 }
 
-fn dispatch_worker(pool: &Arc<WorkerPool>, stream: UnixStream, slot: ClientSlot) {
-    let mut guard = pool.state.lock().expect("pool mutex poisoned");
-    guard.queue.push_back((stream, slot));
-    if guard.idle_workers > 0 {
-        pool.cv.notify_one();
-        return;
-    }
-    drop(guard);
-    let pool_clone = Arc::clone(pool);
-    if let Err(e) = std::thread::Builder::new().spawn(move || worker_loop(&pool_clone)) {
-        log::warn!("cannot spawn client worker: {e}");
-    } else {
-        pool.spawned_workers.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-fn worker_loop(pool: &WorkerPool) {
-    loop {
-        let next = {
-            let mut guard = pool.state.lock().expect("pool mutex poisoned");
-            loop {
-                if let Some(item) = guard.queue.pop_front() {
-                    break Some(item);
-                }
-                guard.idle_workers += 1;
-                let (next_guard, timed_out) = pool
-                    .cv
-                    .wait_timeout(guard, WORKER_IDLE_TIMEOUT)
-                    .expect("pool mutex poisoned");
-                guard = next_guard;
-                guard.idle_workers -= 1;
-                if timed_out.timed_out() && guard.queue.is_empty() {
-                    break None;
-                }
-            }
-        };
-        let Some((stream, slot)) = next else {
-            return;
-        };
-        if let Err(e) = serve(stream, slot, &pool.jobs, &pool.active_subscribers) {
-            log::debug!("client error: {e}");
-        }
-    }
-}
-
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "owning the stream and slot closes and frees them when the reply is sent"
+)]
 fn serve(
     stream: UnixStream,
     slot: ClientSlot,
     jobs: &Sender<Job>,
-    active_subscribers: &Arc<AtomicUsize>,
+    subscribers: &Arc<AtomicUsize>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
     stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
     let response = match read_message::<Request>(&mut BufReader::new(&stream)) {
         Ok(Some(Request::Subscribe)) => {
-            let Some(sub_slot) = try_acquire(active_subscribers, MAX_SUBSCRIBERS) else {
+            let Some(_sub_slot) = try_acquire(subscribers, MAX_SUBSCRIBERS) else {
                 let err = Response::Error {
                     message: "too many subscribers".into(),
                 };
                 return write_message(&mut &stream, &err);
             };
+            // A subscriber stays connected; it must not hold a client slot.
             drop(slot);
-            let jobs = jobs.clone();
-            if let Err(e) = std::thread::Builder::new().spawn(move || {
-                let _sub_slot = sub_slot;
-                if let Err(e) = serve_subscriber(&stream, &jobs) {
-                    log::debug!("subscriber error: {e}");
-                }
-            }) {
-                log::warn!("cannot spawn subscriber thread: {e}");
-            }
-            return Ok(());
+            return serve_subscriber(&stream, jobs, SUBSCRIBER_CHECK);
         }
         Ok(Some(req)) => {
             let (tx, rx) = mpsc::channel();
@@ -226,15 +157,38 @@ fn serve(
     write_message(&mut &stream, &response)
 }
 
-fn serve_subscriber(stream: &UnixStream, jobs: &Sender<Job>) -> io::Result<()> {
+/// Pushes snapshots until the client goes away. Updates come only when state
+/// changes, so the client is also checked every `check`: otherwise a closed
+/// one would hold its subscriber slot until the next change.
+fn serve_subscriber(stream: &UnixStream, jobs: &Sender<Job>, check: Duration) -> io::Result<()> {
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
     let (tx, rx) = mpsc::channel();
     jobs.send(Job::Subscribe(tx)).map_err(io::Error::other)?;
-    for msg in rx {
-        write_message(&mut &*stream, &msg)?;
+    loop {
+        match rx.recv_timeout(check) {
+            Ok(msg) => write_message(&mut &*stream, &msg)?,
+            Err(RecvTimeoutError::Timeout) if peer_closed(stream) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
     }
-    Ok(())
+}
+
+/// Whether the client closed its end. Subscribers send nothing after the
+/// request, so a zero-byte peek means end of stream.
+fn peer_closed(stream: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: the fd is open for the life of `stream`; the buffer is one valid byte.
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&raw mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    n == 0
 }
 
 #[cfg(test)]
@@ -341,38 +295,28 @@ mod tests {
     }
 
     #[test]
-    fn worker_pool_reuses_threads_across_requests() {
-        let dir = std::env::temp_dir().join(format!("tdpd-sock-reuse-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tdpd.sock");
-        let listener = bind(&path).unwrap();
-
+    fn closed_subscriber_frees_its_thread_without_an_update() {
+        let (server, client) = UnixStream::pair().unwrap();
         let (tx, rx) = mpsc::channel::<Job>();
-        let spawned = spawn_with_limit(listener, tx, MAX_CLIENTS);
-        std::thread::spawn(move || {
-            for job in rx {
-                if let Job::Request(req, reply) = job {
-                    let _ = reply.send(Response::Error {
-                        message: format!("{req:?}"),
-                    });
-                }
-            }
-        });
+        let t =
+            std::thread::spawn(move || serve_subscriber(&server, &tx, Duration::from_millis(20)));
+        // Kept alive, so only the closed client can end the thread.
+        let Job::Subscribe(_updates) = rx.recv().unwrap() else {
+            panic!("expected subscribe");
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished(), "an open subscriber was dropped");
 
-        for _ in 0..8 {
-            let resp = call(&path, &Request::List).unwrap();
-            assert_eq!(
-                resp,
-                Response::Error {
-                    message: "List".into()
-                }
+        drop(client);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !t.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "closed subscriber kept"
             );
-            // Wait briefly so the worker returns to idle before the next sequential request.
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(spawned.load(Ordering::Relaxed), 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        t.join().unwrap().unwrap();
     }
 
     #[test]
