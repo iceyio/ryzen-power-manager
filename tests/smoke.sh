@@ -81,8 +81,13 @@ start_daemon
 wait_last "$BALANCED"
 
 echo "== idle daemon runs zero periodic --info calls"
+# The first apply reads the chip family once, just after the limits call.
+for _ in $(seq 50); do
+  (($(wc -l <"$FAKE_RYZENADJ_INFO_LOG") >= 1)) && break
+  sleep 0.1
+done
 info_after_start=$(wc -l <"$FAKE_RYZENADJ_INFO_LOG")
-((info_after_start <= 1)) || fail "unexpected --info calls on startup: $info_after_start"
+((info_after_start == 1)) || fail "expected one --info call (chip family) on startup, got $info_after_start"
 sleep 6
 info_after_idle=$(wc -l <"$FAKE_RYZENADJ_INFO_LOG")
 ((info_after_idle == info_after_start)) || fail "idle daemon spawned ryzenadj --info ($info_after_start -> $info_after_idle)"
