@@ -146,6 +146,19 @@ jobs:
           path: obs
       - run: tests/obs-build.sh obs
 
+  # The flake's package and NixOS module, on a VM.
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: nix flake check -L
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flake-lock
+          path: flake.lock
+
   msrv:
     runs-on: ubuntu-latest
     steps:
