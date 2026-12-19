@@ -7,12 +7,15 @@ on:
 permissions:
   contents: write
 
+# Actions are pinned to commits: this job builds what install.sh runs as root,
+# and a moved tag must not change it. Bump a pin by its commit, not its tag.
+
 jobs:
   package:
     runs-on: ubuntu-latest
     container: quay.io/archlinux/archlinux:base-devel
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the Arch package from the tag's PKGBUILD
         run: |
           version=${GITHUB_REF_NAME#v}
@@ -28,7 +31,7 @@ jobs:
           su builder -c 'cd ~ && updpkgsums && makepkg --nodeps --noconfirm'
           cp /home/builder/ryzen-power-manager-"$version"-*-x86_64.pkg.tar.zst \
             ryzen-power-manager-x86_64.pkg.tar.zst
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: ryzen-power-manager-x86_64.pkg.tar.zst
@@ -36,13 +39,13 @@ jobs:
   tarball:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-unknown-linux-musl
       - name: Build the static tarball for other distributions
         run: packaging/make-tarball.sh .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tarball
           path: ryzen-power-manager-x86_64-linux.tar.gz
@@ -51,11 +54,11 @@ jobs:
     # Oldest supported glibc: tdp-gui links it dynamically.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Build the settings window tarball
         run: packaging/make-gui-tarball.sh .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gui-tarball
           path: ryzen-power-manager-gui-x86_64-linux.tar.gz
@@ -64,14 +67,14 @@ jobs:
     needs: [package, tarball, gui-tarball]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tarball
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gui-tarball
       - name: Create the GitHub release
