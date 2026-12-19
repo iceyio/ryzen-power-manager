@@ -426,6 +426,9 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
         &mut admin::SystemRunner,
     )?;
     println!("ryzen-power-manager was uninstalled");
+    if let Some(note) = tdp_core::access::iomem_note_at(std::path::Path::new("/")) {
+        eprintln!("note: {note}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -86,17 +86,51 @@ fn classify_with(
 /// Reads the inputs under `root` (`/` in production). Runs `grubby
 /// --info=ALL` only when `grubby` is on `PATH`.
 pub fn detect(root: &Path) -> PowerAccess {
-    detect_with(root, || {
-        let path_var = std::env::var("PATH").unwrap_or_default();
-        let Some(grubby) = crate::health::find_in_path("grubby", &path_var) else {
-            return String::new();
-        };
-        let mut cmd = std::process::Command::new(grubby);
-        cmd.arg("--info=ALL");
-        crate::process::output_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
-    })
+    detect_with(root, grubby_info)
+}
+
+/// `grubby --info=ALL` output, or empty when `grubby` is not on `PATH`.
+fn grubby_info() -> String {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    let Some(grubby) = crate::health::find_in_path("grubby", &path_var) else {
+        return String::new();
+    };
+    let mut cmd = std::process::Command::new(grubby);
+    cmd.arg("--info=ALL");
+    crate::process::output_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// Uninstall leaves `iomem=relaxed` alone: the user may need it for
+/// something else. Says how to remove it, or `None` when it is not set.
+pub fn iomem_note(cmdline: &str, grub_default: &str, grubby_args: &str) -> Option<String> {
+    const WHY: &str = "iomem=relaxed is still set; it lets root map more physical memory \
+                       through /dev/mem. If nothing else needs it, remove it:";
+    let in_grubby = grubby_args
+        .lines()
+        .filter(|l| l.trim_start().starts_with("args="))
+        .any(has_param);
+    let how = if in_grubby {
+        "sudo grubby --update-kernel=ALL --remove-args=iomem=relaxed"
+    } else if grub_default.lines().filter_map(grub_value).any(has_param) {
+        "delete it from GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, then regenerate GRUB"
+    } else if has_param(cmdline) {
+        "delete it from your boot loader's kernel command line"
+    } else {
+        return None;
+    };
+    Some(format!("{WHY} {how}"))
+}
+
+/// [`iomem_note`] for the files under `root` (`/` in production).
+pub fn iomem_note_at(root: &Path) -> Option<String> {
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
+    iomem_note(
+        &read("proc/cmdline"),
+        &read("etc/default/grub"),
+        &grubby_info(),
+    )
 }
 
 fn detect_with(root: &Path, grubby: impl FnOnce() -> String) -> PowerAccess {
@@ -321,5 +355,24 @@ mod tests {
             Some("Restart to enable")
         );
         assert_eq!(PowerAccess::NotSetUp.label(), Some("Run Repair to enable"));
+    }
+
+    #[test]
+    fn iomem_note_names_the_tool_that_set_it() {
+        let grub = "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet iomem=relaxed\"\n";
+        let grubby = "index=0\nargs=\"ro quiet iomem=relaxed\"\n";
+        let note = |c, g, b| iomem_note(c, g, b).unwrap_or_default();
+        assert!(note("", "", grubby).contains("grubby --update-kernel=ALL --remove-args"));
+        assert!(note("", grub, "").contains("/etc/default/grub"));
+        assert!(note("ro iomem=relaxed", "", "").contains("kernel command line"));
+        assert_eq!(
+            iomem_note(
+                "ro quiet",
+                "#GRUB_CMDLINE_LINUX_DEFAULT=\"iomem=relaxed\"",
+                ""
+            ),
+            None
+        );
+        assert_eq!(iomem_note("ro iomem=relaxedx", "", "args=\"ro\""), None);
     }
 }

@@ -238,6 +238,8 @@ pub enum Message {
     ActionDone(Action, SaveOutcome),
     ShowLogs,
     Logs(Option<String>),
+    /// How to remove `iomem=relaxed`, shown in the Uninstall dialog.
+    UninstallNote(Option<String>),
     CopyLogs,
     ConfirmUninstall,
     ConfirmReset,
@@ -1081,7 +1083,17 @@ impl App {
                     return iced::clipboard::write(t.clone());
                 }
             }
-            Message::ConfirmUninstall => self.open(Dialog::Uninstall),
+            Message::ConfirmUninstall => {
+                self.open(Dialog::Uninstall);
+                // The window closes once uninstall succeeds, so say it now.
+                let note = || tdp_core::access::iomem_note_at(Path::new("/"));
+                return Task::perform(off_thread(note), Message::UninstallNote);
+            }
+            Message::UninstallNote(note) => {
+                if self.dialog == Some(Dialog::Uninstall) && self.busy.is_none() {
+                    self.dialog_notice = note;
+                }
+            }
             Message::ConfirmReset => self.open(Dialog::Reset),
             Message::Checked(c) => {
                 if let Some(Dialog::Repair(r)) = &mut self.dialog {
@@ -1209,6 +1221,7 @@ impl App {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one flat message router reads best")]
     pub fn update(&mut self, m: Message) -> Task<Message> {
         self.settle_value_edit(&m);
         match m {
@@ -1295,6 +1308,7 @@ impl App {
             | Message::Logs(_)
             | Message::CopyLogs
             | Message::ConfirmUninstall
+            | Message::UninstallNote(_)
             | Message::ConfirmReset
             | Message::Checked(_)
             | Message::Fix
