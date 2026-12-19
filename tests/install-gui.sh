@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests install.sh's polkit policy rewrite on temp files. Usage: tests/install-gui.sh
+# Tests install.sh's polkit policy rewrite on temp files, and that a local GUI
+# tarball is installed without a download. Usage: tests/install-gui.sh
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,4 +21,16 @@ install_policy "$policy" "$work/out.policy" /usr/local/bin/tdpctl >/dev/null
 grep -q '/usr/bin/tdpctl' "$work/out.policy" && fail "old path left"
 grep -q '<action id="io.github.isaiah76.ryzen-power-manager.apply-config">' "$work/out.policy" ||
   fail "action id changed"
+# A local GUI tarball (from packaging/make-gui-tarball.sh) is used as is.
+download_release() { fail "downloaded although a local GUI tarball was given"; }
+calls=$work/calls
+sudo() { echo "$*" >>"$calls"; }
+gui=$work/src/ryzen-power-manager-gui-x86_64-linux
+mkdir -p "$gui/bin" "$work/extract"
+install -m755 /dev/null "$gui/bin/tdp-gui"
+cp "$root/packaging/tdp-gui.desktop" "$policy" "$gui/"
+tar -C "$work/src" -czf "$work/gui.tar.gz" ryzen-power-manager-gui-x86_64-linux
+install_gui "$work/extract" "$work/gui.tar.gz" >/dev/null
+grep -q "install -Dm755 $work/extract/ryzen-power-manager-gui-x86_64-linux/bin/tdp-gui -t /usr/local/bin/" "$calls" ||
+  fail "tdp-gui not installed from the local tarball: $(cat "$calls")"
 echo "PASS"

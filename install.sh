@@ -12,7 +12,8 @@
 # to the boot loader). Run it as your normal user; it uses sudo.
 #
 # Usage: curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
-#    or: bash install.sh [ryzen-power-manager-x86_64.{pkg.tar.zst,deb,rpm} | ryzen-power-manager-x86_64-linux.tar.gz]
+#    or: bash install.sh [ryzen-power-manager-x86_64.{pkg.tar.zst,deb,rpm} |
+#                         ryzen-power-manager-x86_64-linux.tar.gz [ryzen-power-manager-gui-x86_64-linux.tar.gz]]
 set -euo pipefail
 
 RELEASE_URL=https://github.com/isaiah76/ryzen-power-manager/releases/latest/download
@@ -260,12 +261,16 @@ install_policy() {
   rm -f "$tmp"
 }
 
-# Installs the settings window (tdp-gui) from its release tarball.
+# Installs the settings window (tdp-gui) from its tarball: $2, or else the
+# latest release's.
 install_gui() {
-  local work=$1
+  local work=$1 tarball=${2:-}
   local dir=$work/ryzen-power-manager-gui-x86_64-linux
-  download_release ryzen-power-manager-gui-x86_64-linux.tar.gz "$work/gui.tar.gz"
-  tar -C "$work" -xzf "$work/gui.tar.gz"
+  if [[ -z $tarball ]]; then
+    tarball=$work/gui.tar.gz
+    download_release ryzen-power-manager-gui-x86_64-linux.tar.gz "$tarball"
+  fi
+  tar -C "$work" -xzf "$tarball"
   [[ -x $dir/bin/tdp-gui ]] || die "The GUI tarball does not contain tdp-gui."
   sudo install -Dm755 "$dir/bin/tdp-gui" -t "$PREFIX/bin/"
   sudo install -Dm644 "$dir/tdp-gui.desktop" /usr/local/share/applications/tdp-gui.desktop
@@ -300,7 +305,7 @@ main() {
   command -v sudo >/dev/null || die "sudo is required."
   sudo -v
 
-  local file=${1:-} work
+  local file=${1:-} gui_file=${2:-} work
   work=$(mktemp -d)
   # Expanded now: $work is gone by the time the trap runs.
   # shellcheck disable=SC2064
@@ -323,7 +328,7 @@ main() {
     install_native_package "$file"
   else
     ensure_ryzenadj "$work"
-    local gui=
+    local gui=$gui_file
     if [[ -z $file ]]; then
       file=$work/ryzen-power-manager-x86_64-linux.tar.gz
       download_release ryzen-power-manager-x86_64-linux.tar.gz "$file"
@@ -331,7 +336,7 @@ main() {
       [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || gui=1
     fi
     install_tarball "$file" "$work"
-    [[ -z $gui ]] || install_gui "$work"
+    [[ -z $gui ]] || install_gui "$work" "$gui_file"
   fi
 
   local need_relogin=

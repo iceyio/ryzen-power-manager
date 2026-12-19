@@ -74,10 +74,10 @@ bash install.sh dist/ryzen-power-manager-x86_64.deb   # or .rpm
    packaging/make-tarball.sh
    bash install.sh dist/ryzen-power-manager-x86_64-linux.tar.gz
    ```
-3. Optional — include `tdp-gui` (Rust 1.88+):
+3. Optional — include `tdp-gui` (Rust 1.88+) by passing its tarball as well:
    ```sh
    packaging/make-gui-tarball.sh
-   bash install.sh dist/ryzen-power-manager-gui-x86_64-linux.tar.gz
+   bash install.sh dist/ryzen-power-manager-x86_64-linux.tar.gz dist/ryzen-power-manager-gui-x86_64-linux.tar.gz
    ```
 
 **Uninstall:**
