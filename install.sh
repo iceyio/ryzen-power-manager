@@ -6,8 +6,9 @@
 #
 # It installs ryzenadj if it is missing (from the AUR on Arch, otherwise built
 # from a pinned, checksummed source release), adds you to the 'tdp' group,
-# checks that ryzenadj can reach the SMU (offering to add iomem=relaxed to
-# GRUB) and starts the tdpd service. Run it as your normal user; it uses sudo.
+# checks that ryzenadj can reach the SMU, starts the tdpd service and runs
+# 'tdpctl repair' (which offers to add iomem=relaxed to the boot loader). Run
+# it as your normal user; it uses sudo.
 #
 # Usage: curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
 #    or: bash install.sh [ryzen-power-manager-x86_64.pkg.tar.zst | ryzen-power-manager-x86_64-linux.tar.gz]
@@ -19,8 +20,6 @@ PREFIX=/usr/local
 SBIN_DIRS=${SBIN_DIRS:-/usr/sbin:/sbin}
 RYZENADJ_VERSION=0.19.0
 RYZENADJ_SHA256=d1998b6c2d1b564f5d43c786cbf764ca9a1d8bb213e2001f98f611ead3087c7e
-
-has_cmd() { PATH="$PATH:$SBIN_DIRS" command -v "$1" >/dev/null; }
 
 say() { printf '\033[1;32m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m==> %s\033[0m\n' "$*" >&2; }
@@ -186,36 +185,8 @@ install_tarball() {
   sudo systemctl daemon-reload
 }
 
-grub_has_iomem() {
-  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="([^"]*[[:space:]])?iomem=relaxed([[:space:]][^"]*)?"' "$1"
-}
-
-# Adds iomem=relaxed to GRUB_CMDLINE_LINUX_DEFAULT in a copy of
-# /etc/default/grub. Returns 1 if that line is missing or not double-quoted.
-add_iomem_param() {
-  local file=$1
-  grep -qE '^GRUB_CMDLINE_LINUX_DEFAULT="[^"]*"' "$file" || return 1
-  grub_has_iomem "$file" && return 0
-  sed -i -E \
-    -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT=")(")/\1iomem=relaxed\2/' \
-    -e 't' \
-    -e 's/^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]+)"/\1 iomem=relaxed"/' \
-    "$file"
-}
-
-# Rewrites grub.cfg after /etc/default/grub changed, the way the distro does.
-regenerate_grub() {
-  if has_cmd update-grub; then
-    PATH="$PATH:$SBIN_DIRS" sudo update-grub
-  elif has_cmd grub2-mkconfig; then
-    PATH="$PATH:$SBIN_DIRS" sudo grub2-mkconfig -o /boot/grub2/grub.cfg
-  else
-    PATH="$PATH:$SBIN_DIRS" sudo grub-mkconfig -o /boot/grub/grub.cfg
-  fi
-}
-
-# Explains how to give ryzenadj SMU access; may edit GRUB. Sets need_reboot.
-smu_access_help() {
+# Hints for SMU access problems that tdpctl repair does not explain.
+smu_hints() {
   if [[ -d /sys/kernel/ryzen_smu_drv ]] || grep -qw iomem=relaxed /proc/cmdline; then
     warn "ryzenadj still cannot read the power table; see Troubleshooting in the README."
     return
@@ -228,61 +199,7 @@ smu_access_help() {
       warn "Install the ryzen_smu kernel module (https://github.com/amkillam/ryzen_smu) and sign it for Secure Boot (e.g. with MOK),"
     fi
     warn "or disable Secure Boot to use iomem=relaxed."
-    return
   fi
-  if [[ -f /etc/default/grub ]] && grub_has_iomem /etc/default/grub; then
-    say "iomem=relaxed is already in /etc/default/grub; reboot for it to take effect."
-    need_reboot=1
-    return
-  fi
-  if has_cmd grubby && PATH="$PATH:$SBIN_DIRS" sudo grubby --info=ALL 2>/dev/null |
-    grep -qE '^[[:space:]]*args=.*(^|[[:space:]"])iomem=relaxed([[:space:]"]|$)'; then
-    say "iomem=relaxed is already in your boot loader; reboot for it to take effect."
-    need_reboot=1
-    return
-  fi
-  local manual="Add iomem=relaxed to your kernel command line, or install the ryzen_smu kernel module, then reboot."
-  local grubby=
-  has_cmd grubby && grubby=1
-  local grub_tool=
-  has_cmd update-grub || has_cmd grub2-mkconfig ||
-    has_cmd grub-mkconfig && grub_tool=1
-  if [[ -z $grubby ]] && [[ ! -f /etc/default/grub || -z $grub_tool ]]; then
-    warn "$manual"
-    return
-  fi
-  echo "ryzenadj needs SMU access to read live values (and, on some chips, to apply limits)."
-  echo "Adding iomem=relaxed lets root map more physical memory through /dev/mem."
-  local answer=n
-  read -rp "Add iomem=relaxed to your boot loader now? [y/N] " answer || answer=n
-  if [[ $answer != [yY]* ]]; then
-    warn "$manual"
-    return
-  fi
-  if [[ -n $grubby ]]; then
-    PATH="$PATH:$SBIN_DIRS" sudo grubby --update-kernel=ALL --args=iomem=relaxed
-    say "Added iomem=relaxed to every installed kernel."
-    need_reboot=1
-    return
-  fi
-  local tmp
-  tmp=$(mktemp)
-  # The copy stays ours; only reading the original needs root.
-  # shellcheck disable=SC2024
-  sudo cat /etc/default/grub >"$tmp"
-  if ! add_iomem_param "$tmp"; then
-    rm -f "$tmp"
-    warn "Could not edit GRUB_CMDLINE_LINUX_DEFAULT automatically. $manual"
-    return
-  fi
-  if [[ ! -e /etc/default/grub.before-iomem ]]; then
-    sudo cp -p /etc/default/grub /etc/default/grub.before-iomem
-  fi
-  sudo cp "$tmp" /etc/default/grub
-  rm -f "$tmp"
-  regenerate_grub
-  say "Added iomem=relaxed (backup: /etc/default/grub.before-iomem)."
-  need_reboot=1
 }
 
 POLICY=io.github.isaiah76.ryzen-power-manager.policy
@@ -318,6 +235,9 @@ start_service_if_supported() {
     say "Starting tdpd"
     sudo systemctl enable tdpd.service
     sudo systemctl restart tdpd.service
+    # Full path: sudo's secure_path may lack $PREFIX/bin.
+    sudo "$(command -v tdpctl)" repair ||
+      warn "tdpctl repair failed; run 'sudo tdpctl repair' again later."
   else
     warn "This CPU or config is not supported by default, so tdpd was not started."
     warn "Check with 'tdpctl check-config'. On a desktop/unknown CPU, set force = true under [advanced] in $CONFIG, then run:"
@@ -360,7 +280,6 @@ main() {
   fi
 
   local need_relogin=
-  need_reboot=
   case " $(id -nG "$USER") " in
   *" tdp "*) ;;
   *)
@@ -380,7 +299,7 @@ main() {
   if grep -qi 'STAPM LIMIT' <<<"$info"; then
     say "ryzenadj can read the power table."
   else
-    smu_access_help
+    smu_hints
   fi
 
   start_service_if_supported
@@ -394,7 +313,6 @@ main() {
 
   say "Done. Check it with: tdpctl status"
   [[ -z $need_relogin ]] || warn "Log out and back in so your 'tdp' group membership applies."
-  [[ -z $need_reboot ]] || warn "Reboot so iomem=relaxed takes effect."
 }
 
 # Run main unless sourced (tests source this file). When piped into bash, the

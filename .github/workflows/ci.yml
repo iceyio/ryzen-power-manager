@@ -17,7 +17,6 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked && tests/smoke.sh
-      - run: tests/install-grub.sh
       - run: tests/install-checksum.sh
       - run: tests/install-gui.sh
       - run: shellcheck -x install.sh tests/*.sh packaging/*.sh tests/fake-ryzenadj

@@ -177,6 +177,7 @@ echo "== installer skips starting tdpd on unsupported CPUs"
   start_service_if_supported >/dev/null 2>&1
   grep -qx 'systemctl enable tdpd.service' "$log" || fail "systemctl enable not called"
   grep -qx 'systemctl restart tdpd.service' "$log" || fail "systemctl restart not called"
+  grep -qx 'tdpctl repair' "$log" || fail "tdpctl repair not called"
 )
 
 echo "PASS ($(wc -l <"$FAKE_RYZENADJ_LOG") ryzenadj calls)"

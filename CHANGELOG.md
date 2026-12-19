@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `install.sh`: Now runs `tdpctl repair` to add `iomem=relaxed`, replacing its
+  own GRUB and grubby code, so one GRUB editor is left instead of two.
+
 ## [2.1.0] - 2026-12-17
 
 ### Changed
