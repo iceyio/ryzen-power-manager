@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The tray icon vanished from bars such as Waybar while the daemon was
+  unreachable: the tray asked for attention but sent no attention icon.
+
 ## [2.3.2] - 2026-12-20
 
 ### Changed

@@ -318,6 +318,12 @@ impl ksni::Tray for TdpTray {
         tray_pixmaps()
     }
 
+    // Hosts show this instead of icon_pixmap while status is NeedsAttention;
+    // left empty, the icon vanishes exactly when the daemon has a problem.
+    fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
+        tray_pixmaps()
+    }
+
     /// Keeps running without a tray host; ksni registers once one appears.
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
         log::warn!("no tray host (StatusNotifierWatcher) yet, waiting for one: {reason:?}");
@@ -1170,6 +1176,8 @@ mod tests {
             "daemon not running\n(check systemd)".into(),
         ));
         assert_eq!(ksni::Tray::status(&tray), ksni::Status::NeedsAttention);
+        // Hosts draw the attention icon in this state; without one the tray goes blank.
+        assert!(!ksni::Tray::attention_icon_pixmap(&tray).is_empty());
 
         let std_items: Vec<_> = ksni::Tray::menu(&tray)
             .into_iter()
