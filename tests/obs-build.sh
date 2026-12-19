@@ -31,7 +31,7 @@ debian | ubuntu)
   extra=()
   [[ $VERSION_ID != 24.04 ]] || extra=(rustc-1.89 cargo-1.89)
   read -ra bdeps < <(sed -n 's/^Build-Depends: //p' "$src/debian.control" | sed 's/ *([^)]*)//g; s/,/ /g')
-  apt-get install -y --no-install-recommends dpkg-dev fakeroot xz-utils ca-certificates "${bdeps[@]}" "${extra[@]}"
+  apt-get install -y --no-install-recommends build-essential dpkg-dev fakeroot xz-utils ca-certificates "${bdeps[@]}" "${extra[@]}"
   # What OBS's debtransform does: the debian.* files become debian/.
   tar -C "$work" -xJf "$src"/ryzen-power-manager-*.tar.xz
   dir=$(echo "$work"/ryzen-power-manager-*)

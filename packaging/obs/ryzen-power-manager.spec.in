@@ -56,7 +56,6 @@ packaging/obs/build.sh install %{buildroot}
 
 %files
 %license LICENSE-MIT LICENSE-APACHE
-%doc README.md
 %{_bindir}/tdpd
 %{_bindir}/tdpctl
 %{_bindir}/tdp-tray
@@ -71,4 +70,5 @@ packaging/obs/build.sh install %{buildroot}
 %{_datadir}/applications/tdp-gui.desktop
 %{_datadir}/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy
 %{_datadir}/icons/hicolor/256x256/apps/ryzen-power-manager.png
-%{_docdir}/%{name}
+# build.sh puts the docs here on every distro (openSUSE's docdir differs).
+/usr/share/doc/ryzen-power-manager
