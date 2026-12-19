@@ -241,7 +241,7 @@ start_service_if_supported() {
   else
     warn "This CPU or config is not supported by default, so tdpd was not started."
     warn "Check with 'tdpctl check-config'. On a desktop/unknown CPU, set force = true under [advanced] in $CONFIG, then run:"
-    warn "  sudo systemctl enable --now tdpd.service"
+    warn "  sudo tdpctl repair"
   fi
 }
 

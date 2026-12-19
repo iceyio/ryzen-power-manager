@@ -342,6 +342,26 @@ fn boot_fix_applies(
     access == tdp_core::access::PowerAccess::NotSetUp && limits_ok != Some(true) && can_edit_boot
 }
 
+/// What to do by hand when repair leaves power-limit access unset: no tool,
+/// no consent, or a boot loader change that waits for a restart.
+fn access_hint(
+    access: tdp_core::access::PowerAccess,
+    limits_ok: Option<bool>,
+    boot_fixed: bool,
+) -> Option<&'static str> {
+    use tdp_core::access::PowerAccess::{NotSetUp, RestartPending};
+    match access {
+        RestartPending => {
+            Some("iomem=relaxed is in the boot loader; restart the computer to enable power limits")
+        }
+        NotSetUp if !boot_fixed && limits_ok != Some(true) => Some(
+            "power limits need SMU access: add iomem=relaxed to your boot loader or install \
+             the ryzen_smu kernel module, then restart the computer",
+        ),
+        _ => None,
+    }
+}
+
 /// Consent for the boot loader change: `--yes`, or `y` typed at a terminal.
 /// pkexec alone is no consent: tdp-gui passes `--yes` only after asking.
 fn boot_fix_consent(
@@ -394,6 +414,9 @@ fn repair(yes: bool) -> anyhow::Result<ExitCode> {
     }
     for line in fixed {
         println!("{line}");
+    }
+    if let Some(hint) = access_hint(access, limits_ok, kernel_param) {
+        eprintln!("note: {hint}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -466,6 +489,25 @@ mod tests {
         assert!(!boot_fix_applies(NotSetUp, Some(true), true));
         assert!(!boot_fix_applies(NotSetUp, None, false), "no tool");
         assert!(!boot_fix_applies(Available, Some(false), true));
+    }
+
+    #[test]
+    fn access_hint_when_access_stays_unset() {
+        use tdp_core::access::PowerAccess::{Available, NotSetUp, RestartPending, SecureBoot};
+        assert!(
+            access_hint(NotSetUp, None, false).is_some(),
+            "no tool or declined"
+        );
+        assert!(access_hint(NotSetUp, Some(false), false).is_some());
+        assert_eq!(access_hint(NotSetUp, None, true), None, "just fixed");
+        assert_eq!(
+            access_hint(NotSetUp, Some(true), false),
+            None,
+            "limits work"
+        );
+        assert!(access_hint(RestartPending, Some(true), false).is_some());
+        assert_eq!(access_hint(Available, Some(false), false), None);
+        assert_eq!(access_hint(SecureBoot, Some(false), false), None);
     }
 
     #[test]
