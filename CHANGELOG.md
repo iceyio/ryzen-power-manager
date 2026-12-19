@@ -6,9 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-12-20
+
 ### Fixed
 
-- The tray icon vanished from bars such as Waybar while the daemon was
+- The tray icon vanished from some tray bars while the daemon was
   unreachable: the tray asked for attention but sent no attention icon.
 
 ## [2.3.2] - 2026-12-20
@@ -387,7 +389,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.2...HEAD
+[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.3...HEAD
+[2.3.3]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.3
 [2.3.2]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.2
 [2.3.1]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.1
 [2.3.0]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.0
