@@ -25,20 +25,30 @@ post_install() {
   fi
   # The tray starts at login for every user; each can turn it off in tdp-gui.
   systemctl --global enable tdp-tray.service
-  cat <<'MSG'
-==> ryzen-power-manager setup:
-  1. Let your user control the daemon, then log out and back in:
-       sudo usermod -aG tdp "$USER"
-  2. Check that your CPU and the config are supported:
-       tdpctl detect
-       tdpctl check-config
-  3. Start the daemon:
-       sudo systemctl enable --now tdpd.service
-  4. ryzenadj needs access to the SMU. If `tdpctl status` shows it failing,
-     install and load the ryzen_smu module (AUR: ryzen_smu-dkms-git) or add
-     iomem=relaxed to your kernel command line.
-  The config lives in /etc/ryzen-power-manager/config.toml.
+  # pacman's sysusers hook runs after the transaction; the group is needed now.
+  systemd-sysusers ryzen-power-manager.conf
+  # The user who ran sudo or pkexec, picked as `tdpctl repair` picks it.
+  local uid=${PKEXEC_UID:-${SUDO_UID:-0}} user='' setup=''
+  [[ $uid == 0 ]] || user=$(id -nu "$uid" 2>/dev/null)
+  if [[ -n $user ]] && gpasswd -a "$user" tdp >/dev/null; then
+    echo "==> Added $user to the 'tdp' group; log out and back in to use it."
+  else
+    setup=1
+  fi
+  # tdpctl refuses check-config under pkexec; tdpd refuses unsupported CPUs.
+  if [[ -d /run/systemd/system ]] && env -u PKEXEC_UID /usr/bin/tdpctl check-config >/dev/null 2>&1 &&
+    systemctl enable --now tdpd.service; then
+    echo "==> Started tdpd."
+  else
+    setup=1
+  fi
+  [[ -z $setup ]] || cat <<'MSG'
+==> Check your CPU with 'tdpctl check-config', then run
+      sudo tdpctl repair
+    to start tdpd and add yourself to the 'tdp' group (log in again after).
 MSG
+  echo "==> If power limits do not apply, run 'sudo tdpctl repair' to set up SMU access."
+  echo "    The config lives in /etc/ryzen-power-manager/config.toml."
 }
 
 post_upgrade() {

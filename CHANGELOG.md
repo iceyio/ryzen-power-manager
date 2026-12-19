@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A new install of the `.deb`, `.rpm` or Arch package adds the user who ran
+  `sudo` or `pkexec` to the `tdp` group and, when `tdpctl check-config` passes
+  (a supported CPU), enables and starts `tdpd`. Upgrades still only restart a
+  running `tdpd`. Power-limit access (`iomem=relaxed`) stays with
+  `sudo tdpctl repair`.
+
 ## [2.3.1] - 2026-12-19
 
 ### Fixed

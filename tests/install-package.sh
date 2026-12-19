@@ -35,6 +35,18 @@ printf '[Service]\nExecStart=/usr/local/bin/tdpd\n' >/etc/systemd/system/tdpd.se
   echo "# edited"
 } >"$CONFIG"
 
+# A new install adds the user who ran sudo to the tdp group.
+if ! command -v useradd >/dev/null; then
+  if command -v zypper >/dev/null; then
+    zypper --non-interactive install shadow
+  else
+    dnf install -y shadow-utils
+  fi
+fi
+useradd alice
+useradd bob
+SUDO_UID=$(id -u alice) SUDO_USER=alice
+export SUDO_UID SUDO_USER
 install_native_package "$pkg"
 
 for p in /usr/local/bin/tdpd /usr/local/bin/tdpctl /etc/systemd/system/tdpd.service; do
@@ -62,6 +74,20 @@ work=$(mktemp -d)
 trap "rm -rf '$work'" EXIT
 sed 's/^force = false/force = true/' /etc/ryzen-power-manager/config.toml >"$work/forced.toml"
 tdpctl check-config "$work/forced.toml" || fail "installed config is invalid"
+[[ " $(id -nG alice) " == *" tdp "* ]] || fail "the install did not add alice to the tdp group"
+
+# A reinstall runs the upgrade path, which adds no one.
+SUDO_UID=$(id -u bob) SUDO_USER=bob
+if command -v apt-get >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$pkg"
+elif command -v dnf >/dev/null; then
+  dnf reinstall -y "$pkg"
+else
+  zypper --non-interactive install --force --allow-unsigned-rpm "$pkg"
+fi
+[[ " $(id -nG bob) " != *" tdp "* ]] || fail "the reinstall added bob to the tdp group"
+unset SUDO_UID SUDO_USER
 
 # Uninstall removes the package through its package manager.
 mkdir -p "$work/stub-bin"

@@ -51,10 +51,17 @@ arch)
   mapfile -t deps < <(cd "$work" && sudo -u builder bash -c '. PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}"')
   pacman -S --noconfirm --needed "${deps[@]}"
   (cd "$work" && sudo -u builder makepkg --noconfirm)
-  pacman -U --noconfirm "$work"/ryzen-power-manager-*.pkg.tar.zst
+  # As if run through sudo: a new install adds that user to the tdp group,
+  # a reinstall (pacman's upgrade path) adds no one.
+  useradd alice
+  useradd bob
+  SUDO_UID=$(id -u alice) SUDO_USER=alice pacman -U --noconfirm "$work"/ryzen-power-manager-*.pkg.tar.zst
   grep -qi usage <<<"$(/usr/libexec/ryzen-power-manager/ryzenadj --help 2>&1 || true)"
   tdpctl --version
   getent group tdp >/dev/null
+  [[ " $(id -nG alice) " == *" tdp "* ]]
+  SUDO_UID=$(id -u bob) SUDO_USER=bob pacman -U --noconfirm "$work"/ryzen-power-manager-*.pkg.tar.zst
+  [[ " $(id -nG bob) " != *" tdp "* ]]
   ;;
 *)
   echo "unsupported distro: $ID" >&2

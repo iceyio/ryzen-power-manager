@@ -1,5 +1,5 @@
 #!/usr/bin/make -f
-# The maintainer scripts start nothing: tdpctl repair enables tdpd.
+# debian.postinst starts tdpd itself, and only on a new install.
 %:
 	dh $@
 
