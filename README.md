@@ -45,6 +45,75 @@ sudo zypper install --allow-unsigned-rpm ./ryzen-power-manager-x86_64.rpm  # ope
 sudo tdpctl repair   # start tdpd and join the tdp group
 ```
 
+### Package repositories (automatic updates)
+
+Signed repositories on the [Open Build Service](https://build.opensuse.org/package/show/home:iceydev/ryzen-power-manager) bring new versions with your normal system updates. After installing, run `sudo tdpctl repair` to start `tdpd` and join the `tdp` group.
+
+<details>
+<summary>Fedora 44, 45</summary>
+
+```sh
+sudo dnf config-manager addrepo --from-repofile=https://download.opensuse.org/repositories/home:/iceydev/Fedora_$(rpm -E %fedora)/home:iceydev.repo
+sudo dnf install ryzen-power-manager
+```
+
+</details>
+
+<details>
+<summary>openSUSE Tumbleweed, Leap 16.0</summary>
+
+```sh
+sudo zypper addrepo https://download.opensuse.org/repositories/home:/iceydev/openSUSE_Tumbleweed/home:iceydev.repo   # Leap: openSUSE_Leap_16.0
+sudo zypper refresh && sudo zypper install ryzen-power-manager
+```
+
+</details>
+
+<details>
+<summary>Debian 13, Ubuntu 26.04</summary>
+
+The Debian 13 package has no `tdp-gui`: Debian's Rust is too old for it.
+
+```sh
+repo=Debian_13   # Ubuntu: xUbuntu_26.04
+curl -fsSL https://download.opensuse.org/repositories/home:/iceydev/$repo/Release.key | gpg --dearmor | sudo tee /etc/apt/keyrings/ryzen-power-manager.gpg >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/ryzen-power-manager.gpg] https://download.opensuse.org/repositories/home:/iceydev/$repo/ /" | sudo tee /etc/apt/sources.list.d/ryzen-power-manager.list
+sudo apt update && sudo apt install ryzen-power-manager
+```
+
+</details>
+
+<details>
+<summary>Arch Linux</summary>
+
+```sh
+key=$(mktemp) && curl -fsSLo "$key" https://download.opensuse.org/repositories/home:/iceydev/Arch/x86_64/home_iceydev_Arch.key
+sudo pacman-key --add "$key"
+sudo pacman-key --lsign-key "$(gpg --with-colons --show-keys "$key" | awk -F: '/^fpr/ {print $10; exit}')"
+printf '\n[home_iceydev_Arch]\nServer = https://download.opensuse.org/repositories/home:/iceydev/Arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu ryzen-power-manager
+```
+
+</details>
+
+<details>
+<summary>NixOS (flake)</summary>
+
+```nix
+# flake.nix
+inputs.ryzen-power-manager.url = "github:iceyio/ryzen-power-manager";
+
+# in your nixosSystem's modules:
+ryzen-power-manager.nixosModules.default
+{
+  services.ryzen-power-manager.enable = true;
+  services.ryzen-power-manager.iomemRelaxed = true;   # skip with the ryzen_smu module
+  users.users.<you>.extraGroups = [ "tdp" ];
+}
+```
+
+</details>
+
 > **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>

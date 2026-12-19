@@ -80,6 +80,37 @@ jobs:
             ryzen-power-manager-x86_64.rpm
             ryzenadj-*-source.tar.gz
 
+  # Pushes the release to the Open Build Service, which rebuilds the repos.
+  # Skipped until the OBS_USER and OBS_PASSWORD secrets are set.
+  obs:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Upload to OBS
+        env:
+          OBS_USER: ${{ secrets.OBS_USER }}
+          OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}
+        run: |
+          if [[ -z $OBS_USER || -z $OBS_PASSWORD ]]; then
+            echo "::notice::OBS_USER or OBS_PASSWORD is not set; not uploading to OBS"
+            exit 0
+          fi
+          pipx install osc==1.28.0
+          mkdir -p ~/.config/osc
+          umask 077
+          cat >~/.config/osc/oscrc <<EOF
+          [general]
+          apiurl = https://api.opensuse.org
+          [https://api.opensuse.org]
+          user = $OBS_USER
+          pass = $OBS_PASSWORD
+          credentials_mgr_class = osc.credentials.PlaintextConfigFileCredentialsManager
+          EOF
+          packaging/obs/make-obs-sources.sh obs
+          packaging/obs/upload.sh obs
+
   release:
     needs: [package, tarball, gui-tarball, packages]
     runs-on: ubuntu-latest

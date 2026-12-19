@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Signed package repositories on the Open Build Service (`home:iceydev`) for
+  Fedora 44 and 45, openSUSE Tumbleweed and Leap 16.0, Debian 13 (without
+  `tdp-gui`: its Rust is 1.85), Ubuntu 26.04 and Arch, so updates arrive with
+  the system's own. Built offline from one tarball with the crates and
+  `ryzenadj` vendored; CI builds each recipe in that distro's container.
+- A Nix flake with the package and a NixOS module
+  (`services.ryzen-power-manager`: `enable`, `iomemRelaxed`, `tray.enable`),
+  tested on a NixOS VM in CI.
+- On NixOS, `tdpctl repair` says what to set in `configuration.nix` instead of
+  enabling `tdpd`, running `gpasswd` or editing GRUB, and `tdpctl uninstall`
+  refuses.
+
 ## [2.2.0] - 2026-12-19
 
 ### Added
