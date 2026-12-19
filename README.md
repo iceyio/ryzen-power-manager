@@ -30,9 +30,15 @@
 
 ## Install
 
-### 1. Install the package
+Any distro:
 
-Pick your distro. The packages come from a signed [Open Build Service](https://build.opensuse.org/package/show/home:iceydev/ryzen-power-manager) repository, so updates arrive with your system updates.
+```sh
+curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
+```
+
+### Automatic updates
+
+On Fedora, openSUSE, Debian, Ubuntu, Arch and NixOS you can instead add the signed [Open Build Service](https://build.opensuse.org/package/show/home:iceydev/ryzen-power-manager) repository (or the flake), so updates arrive with your system updates.
 
 <details>
 <summary>Fedora 44, 45</summary>
@@ -97,28 +103,15 @@ ryzen-power-manager.nixosModules.default
 }
 ```
 
-Run `sudo nixos-rebuild switch` and skip step 2.
+Then run `sudo nixos-rebuild switch`.
 
 </details>
 
-<details>
-<summary>Ubuntu 24.04 and other distros (installer)</summary>
+### After installing
 
-```sh
-curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
-```
+Log out and back in. The install starts `tdpd` and adds you to the `tdp` group, which applies at your next login.
 
-The installer also does step 2. It does not add a repository, so run it again to update.
-
-</details>
-
-### 2. Set up
-
-```sh
-sudo tdpctl repair
-```
-
-This starts `tdpd`, adds you to the `tdp` group and offers to enable SMU access. Log out and back in afterwards.
+If the install printed a `sudo tdpctl repair` hint, run it. You'll see that hint if your CPU wasn't recognized or you installed from a software store. Also run it if power limits don't apply; it sets up SMU access.
 
 > **Secure Boot:** it blocks the `iomem=relaxed` setting `repair` offers. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
