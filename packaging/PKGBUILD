@@ -17,7 +17,7 @@ conflicts=('ryzen-tdp-manager')
 install=ryzen-power-manager.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
-sha256sums=('SKIP')
+sha256sums=('fb8db1f323283be737cb058539d4253a78d9250a4a6bd7772e1af2a20293c1a8')
 
 prepare() {
   cd "$pkgname-$pkgver"
