@@ -1439,6 +1439,9 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             let stream = listener.incoming().next().unwrap().unwrap();
+            // Read the request first, as tdpd does: closing unread races the client's write.
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut BufReader::new(&stream), &mut line).unwrap();
             write_message(
                 &mut &stream,
                 &Response::Error {
