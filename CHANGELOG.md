@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-20
+
 ### Changed
 
 - A new install of the `.deb`, `.rpm` or Arch package adds the user who ran
@@ -380,7 +382,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.1...HEAD
+[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.2...HEAD
+[2.3.2]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.2
 [2.3.1]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.1
 [2.3.0]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.0
 [2.2.0]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.2.0
