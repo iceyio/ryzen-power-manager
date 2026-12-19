@@ -36,6 +36,9 @@ in
     systemd.packages = [ cfg.package ];
     systemd.services.tdpd.wantedBy = [ "multi-user.target" ];
     systemd.user.services.tdp-tray.wantedBy = lib.mkIf cfg.tray.enable [ "graphical-session.target" ];
+    environment.etc."xdg/autostart/tdp-tray.desktop" = lib.mkIf cfg.tray.enable {
+      source = "${cfg.package}/share/ryzen-power-manager/tdp-tray.desktop";
+    };
 
     # Members may use tdpd's socket: users.users.<name>.extraGroups = [ "tdp" ];
     users.groups.tdp = { };

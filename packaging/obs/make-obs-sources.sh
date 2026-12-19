@@ -15,6 +15,11 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
   exit 1
 }
 name=ryzen-power-manager-$version
+# The tarball is HEAD and the recipes are the working tree: they must agree.
+git diff --quiet HEAD || {
+  echo "commit or stash your changes first" >&2
+  exit 1
+}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -30,6 +35,10 @@ sha=$(sha256sum "$out/$name.tar.xz" | cut -d' ' -f1)
 
 # Puts a maintainer script, minus its #! line, where its @NAME@ line is.
 inline() {
+  [[ -r $2 ]] || {
+    echo "cannot read $2" >&2
+    exit 1
+  }
   awk -v tag="$1" -v file="$2" '
     $0 == tag { while ((getline l < file) > 0) if (l !~ /^#!/) print l; next }
     { print }'

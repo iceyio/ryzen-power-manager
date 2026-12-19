@@ -30,6 +30,7 @@ self:
     machine.succeed("id -nG alice | grep -qw tdp")
     machine.succeed("grep -q /nix/store/.*/bin/tdpctl /run/current-system/sw/share/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy")
     machine.succeed("systemctl cat tdpd.service | grep -q '^ExecStart=/nix/store/.*/bin/tdpd$'")
+    machine.succeed("test -e /etc/xdg/autostart/tdp-tray.desktop")
     machine.fail("tdpctl uninstall --yes")
   '';
 }

@@ -44,7 +44,8 @@ rustPlatform.buildRustPackage {
     install -Dm644 packaging/tdpd.service -t $out/lib/systemd/system
     install -Dm644 packaging/tdp-tray.service -t $out/lib/systemd/user
     install -Dm644 packaging/config.toml -t $out/share/ryzen-power-manager
-    install -Dm644 packaging/tdp-tray.desktop -t $out/etc/xdg/autostart
+    # The module links it into /etc/xdg/autostart when the tray is on.
+    install -Dm644 packaging/tdp-tray.desktop -t $out/share/ryzen-power-manager
     install -Dm644 packaging/tdp-gui.desktop -t $out/share/applications
     install -Dm644 packaging/io.github.iceyio.ryzen-power-manager.policy -t $out/share/polkit-1/actions
     install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png -t $out/share/icons/hicolor/256x256/apps
