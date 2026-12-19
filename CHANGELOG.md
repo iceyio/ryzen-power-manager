@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-19
+
 ### Added
 
 - `.deb` and `.rpm` packages for Debian, Ubuntu, Fedora and openSUSE, built
@@ -17,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   `PATH`.
 - `tdpctl uninstall` removes a `.deb` with `dpkg --purge` and an `.rpm` with
   `rpm -e`; before, it treated them as tarball installs.
+- `install.sh` takes a locally built GUI tarball as a second argument after
+  the main tarball. The README's build-from-source step passed it alone,
+  which `install.sh` rejected.
 
 ### Fixed
 
@@ -344,7 +349,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/isaiah76/ryzen-power-manager/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.2.0
 [2.1.0]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.1.0
 [2.0.3]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.3
 [2.0.2]: https://github.com/isaiah76/ryzen-power-manager/releases/tag/v2.0.2
