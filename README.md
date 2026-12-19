@@ -4,7 +4,7 @@
 
 # ryzen-power-manager
 
-**Power, thermal and CPU tuning for AMD Ryzen mobile APUs on Linux.**
+**Power, thermal and CPU tuning for AMD Ryzen laptops and handhelds on Linux:<br />a desktop app, system tray, CLI and background daemon.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/iceyio/ryzen-power-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/iceyio/ryzen-power-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/iceyio/ryzen-power-manager?style=flat-square&label=release)](https://github.com/iceyio/ryzen-power-manager/releases/latest)
@@ -24,30 +24,15 @@
 
 ---
 
-A desktop app, system tray, CLI, and background daemon for tuning AMD Ryzen laptops on Linux.
-
 - **Live telemetry** - Real-time gauges and 5-minute history graphs for APU power, battery draw, CPU clock and usage, temperature, and integrated graphics load.
 - **Per-profile tuning** - Customize sustained and boost power limits, temperature targets, CPU governor, boost, energy preference, platform power mode, clock caps, graphics clocks, and Curve Optimizer undervolting.
 - **Automatic switching** - Automatically change profiles between AC, battery, and low battery, and reapply limits after sleep or firmware resets.
 
 ## Install
 
-```sh
-curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
-```
+### 1. Install the package
 
-The installer uses the Arch package, the `.deb` on Debian and Ubuntu, or the `.rpm` on Fedora and openSUSE (both include `ryzenadj`), and installs static binaries elsewhere. To install a package by hand, download it from the [latest release](https://github.com/iceyio/ryzen-power-manager/releases/latest), then:
-
-```sh
-sudo apt install ./ryzen-power-manager-x86_64.deb                         # Debian, Ubuntu
-sudo dnf install ./ryzen-power-manager-x86_64.rpm                         # Fedora
-sudo zypper install --allow-unsigned-rpm ./ryzen-power-manager-x86_64.rpm  # openSUSE
-sudo tdpctl repair   # start tdpd and join the tdp group
-```
-
-### Package repositories (automatic updates)
-
-Signed repositories on the [Open Build Service](https://build.opensuse.org/package/show/home:iceydev/ryzen-power-manager) bring new versions with your normal system updates. After installing, run `sudo tdpctl repair` to start `tdpd` and join the `tdp` group.
+Pick your distro. The packages come from a signed [Open Build Service](https://build.opensuse.org/package/show/home:iceydev/ryzen-power-manager) repository, so updates arrive with your system updates.
 
 <details>
 <summary>Fedora 44, 45</summary>
@@ -72,14 +57,14 @@ sudo zypper refresh && sudo zypper install ryzen-power-manager
 <details>
 <summary>Debian 13, Ubuntu 26.04</summary>
 
-The Debian 13 package has no `tdp-gui`: Debian's Rust is too old for it.
-
 ```sh
 repo=Debian_13   # Ubuntu: xUbuntu_26.04
 curl -fsSL https://download.opensuse.org/repositories/home:/iceydev/$repo/Release.key | gpg --dearmor | sudo tee /etc/apt/keyrings/ryzen-power-manager.gpg >/dev/null
 echo "deb [signed-by=/etc/apt/keyrings/ryzen-power-manager.gpg] https://download.opensuse.org/repositories/home:/iceydev/$repo/ /" | sudo tee /etc/apt/sources.list.d/ryzen-power-manager.list
 sudo apt update && sudo apt install ryzen-power-manager
 ```
+
+Debian 13 has no `tdp-gui`: its Rust is too old.
 
 </details>
 
@@ -112,9 +97,30 @@ ryzen-power-manager.nixosModules.default
 }
 ```
 
+Run `sudo nixos-rebuild switch` and skip step 2.
+
 </details>
 
-> **Note:** `ryzenadj` needs access to the SMU. Without Secure Boot, the installer can add the `iomem=relaxed` kernel parameter for you. With Secure Boot on, that parameter is blocked, so install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
+<details>
+<summary>Ubuntu 24.04 and other distros (installer)</summary>
+
+```sh
+curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
+```
+
+The installer also does step 2. It does not add a repository, so run it again to update.
+
+</details>
+
+### 2. Set up
+
+```sh
+sudo tdpctl repair
+```
+
+This starts `tdpd`, adds you to the `tdp` group and offers to enable SMU access. Log out and back in afterwards.
+
+> **Secure Boot:** it blocks the `iomem=relaxed` setting `repair` offers. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
 <summary>Build from source or uninstall</summary>
