@@ -41,14 +41,11 @@ pub fn load(path: &Path) -> Option<Saved> {
         .ok()
 }
 
-/// Saves state atomically (write to a temp file, then rename).
+/// Saves state so a power loss leaves the old or the new file, never an
+/// empty one.
 pub fn save(path: &Path, state: &Saved) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(state).map_err(io::Error::other)?,
-    )?;
-    std::fs::rename(&tmp, path)
+    let text = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    tdp_core::write_atomic(path, &text)
 }
 
 #[cfg(test)]

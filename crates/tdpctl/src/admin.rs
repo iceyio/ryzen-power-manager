@@ -1,7 +1,6 @@
 //! `tdpctl repair` and `tdpctl restart`: root-only service commands that
 //! tdp-gui runs through pkexec, and `tdpctl uninstall`.
 
-use crate::apply::write_atomic;
 use anyhow::{Context, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +9,7 @@ use tdp_core::config::{Config, DEFAULT_CONFIG_TOML, render};
 use tdp_core::cpu::CpuClass;
 use tdp_core::health::{self, TDP_GROUP, config_ok, cpu_supported, group_members, user_name};
 use tdp_core::validate::validate_for_cpu;
+use tdp_core::write_atomic;
 
 pub const SERVICE: &str = "tdpd.service";
 

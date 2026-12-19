@@ -1,14 +1,13 @@
 //! `tdpctl apply-config`: writes a config sent by tdp-gui (through pkexec)
 //! after checking it, then reloads the daemon.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tdp_core::apply::{ApplyError, ApplyInput, MAX_APPLY_INPUT_BYTES, check};
 use tdp_core::cpu::CpuClass;
 use tdp_core::ipc::{Request, Response, call};
+use tdp_core::write_atomic;
 
 /// What happened after the config was written.
 #[derive(Debug)]
@@ -48,41 +47,6 @@ pub fn run(
         Ok(_) => Applied::Reloaded,
         Err(e) => Applied::DaemonDown(e.to_string()),
     })
-}
-
-/// Replaces `path` with `text` so readers see the old or the new file, never
-/// a partial one, even after a crash.
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(format!(
-        ".tmp.{}.{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = Path::new(&tmp_name);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(tmp)?;
-    let res = (|| -> io::Result<()> {
-        // mode() respects umask; ensure 0644 explicitly.
-        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(tmp, path)
-    })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(tmp);
-        return Err(e);
-    }
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
