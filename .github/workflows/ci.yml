@@ -19,7 +19,7 @@ jobs:
       - run: cargo build --locked && tests/smoke.sh
       - run: tests/install-checksum.sh
       - run: tests/install-gui.sh
-      - run: shellcheck -x install.sh tests/*.sh packaging/*.sh packaging/pkg-scripts/*.sh tests/fake-ryzenadj
+      - run: shellcheck -x install.sh tests/*.sh packaging/*.sh packaging/obs/*.sh packaging/pkg-scripts/*.sh tests/fake-ryzenadj
 
   tarball:
     runs-on: ubuntu-latest
@@ -109,6 +109,42 @@ jobs:
           else
             tests/install-package.sh ryzen-power-manager-x86_64.rpm
           fi
+
+  # The Open Build Service recipes, built as OBS builds them: offline, with
+  # each distro's own Rust.
+  obs-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: packaging/obs/make-obs-sources.sh obs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: obs-sources
+          path: obs
+
+  obs-build:
+    needs: obs-sources
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - quay.io/fedora/fedora:latest
+          - registry.opensuse.org/opensuse/tumbleweed:latest
+          - registry.opensuse.org/opensuse/leap:16.0
+          - public.ecr.aws/docker/library/debian:trixie
+          - public.ecr.aws/docker/library/ubuntu:24.04
+          - public.ecr.aws/docker/library/ubuntu:latest
+          - quay.io/archlinux/archlinux:latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: obs-sources
+          path: obs
+      - run: tests/obs-build.sh obs
 
   msrv:
     runs-on: ubuntu-latest

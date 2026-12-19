@@ -5,6 +5,7 @@
 # run no systemd: the package scripts skip what needs it, and install.sh's own
 # systemctl calls and uninstall get stubs.
 # Usage: tests/install-package.sh path/to/ryzen-power-manager-x86_64.{deb,rpm}
+# Set NO_GUI=1 for a package built without tdp-gui (Rust older than 1.88).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,11 +40,13 @@ install_native_package "$pkg"
 for p in /usr/local/bin/tdpd /usr/local/bin/tdpctl /etc/systemd/system/tdpd.service; do
   [[ ! -e $p ]] || fail "$p from the tarball install is still there"
 done
-for bin in tdpd tdpctl tdp-tray tdp-gui; do
-  [[ -x /usr/bin/$bin ]] || fail "/usr/bin/$bin missing"
+bins=(/usr/bin/tdpd /usr/bin/tdpctl /usr/bin/tdp-tray)
+[[ -n ${NO_GUI:-} ]] || bins+=(/usr/bin/tdp-gui)
+for bin in "${bins[@]}"; do
+  [[ -x $bin ]] || fail "$bin missing"
 done
 ryzenadj=/usr/libexec/ryzen-power-manager/ryzenadj
-for bin in /usr/bin/tdpd /usr/bin/tdpctl /usr/bin/tdp-tray /usr/bin/tdp-gui "$ryzenadj"; do
+for bin in "${bins[@]}" "$ryzenadj"; do
   missing=$(ldd "$bin" | grep 'not found' || true)
   [[ -z $missing ]] || fail "$bin cannot load: $missing"
 done
