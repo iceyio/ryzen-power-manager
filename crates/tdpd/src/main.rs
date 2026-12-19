@@ -52,9 +52,9 @@ struct Args {
     /// Directory for state.json.
     #[arg(long, default_value = tdp_core::DEFAULT_STATE_DIR)]
     state_dir: PathBuf,
-    /// ryzenadj binary to run.
-    #[arg(long, default_value = tdp_core::DEFAULT_RYZENADJ)]
-    ryzenadj: PathBuf,
+    /// ryzenadj binary to run [default: the bundled one, else ryzenadj on PATH].
+    #[arg(long)]
+    ryzenadj: Option<PathBuf>,
     /// Log with timestamps for running in a terminal (default: journald format).
     #[arg(long)]
     foreground: bool,
@@ -153,7 +153,9 @@ fn run(args: Args) -> anyhow::Result<()> {
     let backend: Box<dyn Backend> = if args.dry_run {
         Box::new(DryRun)
     } else {
-        Box::new(Ryzenadj::new(&args.ryzenadj))
+        let ryzenadj = args.ryzenadj.unwrap_or_else(tdp_core::ryzenadj_path);
+        log::info!("ryzenadj: {}", ryzenadj.display());
+        Box::new(Ryzenadj::new(ryzenadj))
     };
     let mut sensor_reader = SensorReader::new(&args.sys_root);
     let mut daemon = Daemon::new(

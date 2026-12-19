@@ -136,7 +136,8 @@ pub fn gather_facts(cfg_path: &Path, class: CpuClass, status: Option<&Status>) -
         service_active: systemctl_ok("is-active"),
         service_enabled: systemctl_ok("is-enabled"),
         membership: health::membership(&read("/etc/group"), &user, &session),
-        ryzenadj_found: health::find_in_path(tdp_core::DEFAULT_RYZENADJ, &path).is_some(),
+        ryzenadj_found: Path::new(tdp_core::BUNDLED_RYZENADJ).exists()
+            || health::find_in_path(tdp_core::DEFAULT_RYZENADJ, &path).is_some(),
         info_error: status.map(|s| s.info_error.clone()),
         power_access: status.and_then(|s| s.power_access),
         limits_ok: status.and_then(Status::limits_ok),

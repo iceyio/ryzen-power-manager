@@ -320,10 +320,29 @@ fn missing_ok(res: std::io::Result<()>, path: &Path) -> anyhow::Result<()> {
     .with_context(|| format!("cannot remove {}", path.display()))
 }
 
-/// The package that owns `exe`, from `pacman -Qqo` output: its first line,
-/// which is stdout (stderr follows it).
-fn owner_name(out: &str) -> anyhow::Result<String> {
-    let name = out.lines().next().unwrap_or("").trim();
+/// How each package manager names the package that owns a file, and how it
+/// removes that package. Asked in order; no owner means a tarball install.
+const PACKAGE_MANAGERS: &[(&str, &[&str], &str, &[&str])] = &[
+    ("pacman", &["-Qqo"], "pacman", &["-Rn", "--noconfirm"]),
+    ("dpkg-query", &["-S"], "dpkg", &["--remove"]),
+    (
+        "rpm",
+        &["-qf", "--queryformat", "%{NAME}\n"],
+        "rpm",
+        &["-e"],
+    ),
+];
+
+/// The package that owns `exe`, from the owner query's output: its first
+/// line, which is stdout (stderr follows it). `dpkg-query -S` prints
+/// `name: <exe>`.
+fn owner_name(out: &str, exe: &str) -> anyhow::Result<String> {
+    let line = out.lines().next().unwrap_or("");
+    let name = line
+        .strip_suffix(exe)
+        .and_then(|l| l.strip_suffix(": "))
+        .unwrap_or(line)
+        .trim();
     let valid = !name.is_empty()
         && name
             .chars()
@@ -335,8 +354,8 @@ fn owner_name(out: &str) -> anyhow::Result<String> {
 }
 
 /// Removes the service, the config and state, the tdp group, then the
-/// files. `exe` is this program, used to ask pacman whether a package owns
-/// it. Stops at the first step that fails; tdpctl goes last, so running it
+/// files. `exe` is this program, used to ask the package manager whether a
+/// package owns it. Stops at the first step that fails; tdpctl goes last, so running it
 /// again finishes the job.
 pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()> {
     step(
@@ -351,11 +370,15 @@ pub fn uninstall(p: &Paths, exe: &Path, r: &mut dyn Runner) -> anyhow::Result<()
     }
     step(r, "groupdel", &[TDP_GROUP], &["does not exist"])?;
 
-    // Without pacman, or when no package owns tdpctl, it was a tarball install.
+    // When no package owns tdpctl, it was a tarball install.
     let exe = exe.to_string_lossy();
-    if let Ok((true, out)) = r.run("pacman", &["-Qqo", &exe]) {
-        let name = owner_name(&out)?;
-        return step(r, "pacman", &["-Rn", "--noconfirm", &name], &[]);
+    for (query, query_args, remover, remove_args) in PACKAGE_MANAGERS {
+        let args: Vec<&str> = query_args.iter().copied().chain([&*exe]).collect();
+        if let Ok((true, out)) = r.run(query, &args) {
+            let name = owner_name(&out, &exe)?;
+            let args: Vec<&str> = remove_args.iter().copied().chain([&*name]).collect();
+            return step(r, remover, &args, &[]);
+        }
     }
     let remove = |files: &[&str]| -> anyhow::Result<()> {
         for f in files {
@@ -977,11 +1000,20 @@ mod tests {
 
     const EXE: &str = "/usr/local/bin/tdpctl";
 
+    /// Replies for a tarball install: no package manager owns tdpctl.
+    fn no_owner() -> Vec<(&'static str, bool, &'static str)> {
+        vec![
+            ("pacman -Qqo", false, "error: No package owns it"),
+            ("dpkg-query -S", false, "no path found matching pattern"),
+            ("rpm -qf", false, "file is not owned by any package"),
+        ]
+    }
+
     #[test]
     fn uninstall_tarball_removes_every_file() {
         let p = installed("un-tarball");
         let mut r = FakeRunner {
-            replies: vec![("pacman", false, "error: No package owns it")],
+            replies: no_owner(),
             ..Default::default()
         };
         uninstall(&p, Path::new(EXE), &mut r).unwrap();
@@ -994,6 +1026,8 @@ mod tests {
                 "systemctl disable --now tdpd.service",
                 "groupdel tdp",
                 "pacman -Qqo /usr/local/bin/tdpctl",
+                "dpkg-query -S /usr/local/bin/tdpctl",
+                "rpm -qf --queryformat %{NAME}\n /usr/local/bin/tdpctl",
                 "systemctl daemon-reload",
             ]
         );
@@ -1019,6 +1053,39 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_dpkg_and_rpm_remove_their_package() {
+        for (reply, removal) in [
+            (
+                (
+                    "dpkg-query -S",
+                    true,
+                    "ryzen-power-manager: /usr/local/bin/tdpctl",
+                ),
+                "dpkg --remove ryzen-power-manager",
+            ),
+            (
+                ("rpm -qf", true, "ryzen-power-manager\n"),
+                "rpm -e ryzen-power-manager",
+            ),
+        ] {
+            let p = installed("un-native");
+            let mut r = FakeRunner {
+                // The first matching reply wins.
+                replies: [vec![reply], no_owner()].concat(),
+                ..Default::default()
+            };
+            uninstall(&p, Path::new(EXE), &mut r).unwrap();
+            assert_eq!(r.calls.last().unwrap(), removal);
+            assert!(
+                p.at(TARBALL_FILES[0]).exists(),
+                "the package removes its files"
+            );
+            assert!(!p.at(REMOVED_DIRS[0]).exists());
+            std::fs::remove_dir_all(&p.root).unwrap();
+        }
+    }
+
+    #[test]
     fn uninstall_stops_at_first_failed_step() {
         let p = installed("un-stops");
         let mut r = FakeRunner {
@@ -1036,10 +1103,7 @@ mod tests {
     fn uninstall_removes_tdpctl_last_so_it_can_be_retried() {
         let p = installed("un-retry");
         let mut r = FakeRunner {
-            replies: vec![
-                ("pacman", false, "error: No package owns it"),
-                ("systemctl daemon-reload", false, "boom"),
-            ],
+            replies: [no_owner(), vec![("systemctl daemon-reload", false, "boom")]].concat(),
             ..Default::default()
         };
         assert!(uninstall(&p, Path::new(EXE), &mut r).is_err());
@@ -1050,7 +1114,7 @@ mod tests {
         assert!(p.at(TARBALL_FILES[TARBALL_FILES.len() - 1]).exists());
         // A retry finishes the job.
         let mut r = FakeRunner {
-            replies: vec![("pacman", false, "error: No package owns it")],
+            replies: no_owner(),
             ..Default::default()
         };
         uninstall(&p, Path::new(EXE), &mut r).unwrap();
@@ -1106,11 +1170,14 @@ mod tests {
     fn uninstall_tolerates_missing_files_and_group() {
         let p = root("un-missing", None, "");
         let mut r = FakeRunner {
-            replies: vec![
-                ("systemctl disable", false, "Unit tdpd.service not loaded."),
-                ("pacman", false, "error: No package owns it"),
-                ("groupdel", false, "groupdel: group 'tdp' does not exist"),
-            ],
+            replies: [
+                no_owner(),
+                vec![
+                    ("systemctl disable", false, "Unit tdpd.service not loaded."),
+                    ("groupdel", false, "groupdel: group 'tdp' does not exist"),
+                ],
+            ]
+            .concat(),
             ..Default::default()
         };
         uninstall(&p, Path::new(EXE), &mut r).unwrap();

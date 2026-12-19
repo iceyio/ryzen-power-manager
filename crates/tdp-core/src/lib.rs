@@ -29,6 +29,19 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/ryzen-power-manager/config.toml";
 pub const DEFAULT_SOCKET_PATH: &str = "/run/ryzen-power-manager/tdpd.sock";
 pub const DEFAULT_STATE_DIR: &str = "/var/lib/ryzen-power-manager";
 pub const DEFAULT_RYZENADJ: &str = "ryzenadj";
+/// Where the .deb and .rpm put their own ryzenadj, apart from any distro copy.
+pub const BUNDLED_RYZENADJ: &str = "/usr/libexec/ryzen-power-manager/ryzenadj";
+
+/// The ryzenadj to run: the bundled one when installed, else `ryzenadj` on
+/// `PATH`.
+pub fn ryzenadj_path() -> std::path::PathBuf {
+    let bundled = std::path::Path::new(BUNDLED_RYZENADJ);
+    if bundled.exists() {
+        bundled.into()
+    } else {
+        DEFAULT_RYZENADJ.into()
+    }
+}
 
 /// Seconds since the Unix epoch (0 if the clock is before 1970).
 pub fn now_unix() -> u64 {
