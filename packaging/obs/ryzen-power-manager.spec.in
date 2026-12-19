@@ -19,8 +19,13 @@ BuildRequires:  gcc-c++
 BuildRequires:  make
 BuildRequires:  pkgconfig(libpci)
 BuildRequires:  systemd-rpm-macros
+# Owns the icon directories (openSUSE checks that a package does).
+BuildRequires:  hicolor-icon-theme
+Requires:       hicolor-icon-theme
 Requires:       polkit
 Requires:       systemd
+# %post creates the tdp group with systemd-sysusers.
+Requires(post): systemd
 # tdp-gui loads these at run time.
 Recommends:     libxkbcommon.so.0()(64bit)
 Recommends:     libwayland-client.so.0()(64bit)
