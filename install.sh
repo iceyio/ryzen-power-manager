@@ -143,29 +143,34 @@ install_arch_package() {
   fi
 }
 
-# Removes a tarball install (from before the .deb and .rpm) ahead of a package:
-# its unit in /etc/systemd/system would override the package's, and its
+# Removes a tarball install (from before the .deb and .rpm) once the package is
+# in: its unit in /etc/systemd/system would override the package's, and its
 # binaries would come first on PATH. Keeps the config and ryzenadj.
 remove_tarball_install() {
   [[ -e $PREFIX/bin/tdpd ]] || return 0
   say "Removing the old install under $PREFIX"
-  sudo systemctl disable tdpd.service || true
-  sudo systemctl --global disable tdp-tray.service || true
+  local enabled=
+  ! systemctl is-enabled --quiet tdpd.service 2>/dev/null || enabled=1
+  # /etc/xdg/autostart/tdp-tray.desktop stays: the package owns that path too.
   sudo rm -f "$PREFIX"/bin/{tdpd,tdpctl,tdp-tray,tdp-gui} \
     /etc/systemd/system/tdpd.service /etc/systemd/user/tdp-tray.service \
-    /etc/sysusers.d/ryzen-power-manager.conf /etc/xdg/autostart/tdp-tray.desktop \
+    /etc/sysusers.d/ryzen-power-manager.conf \
     "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-power-manager.png" \
     "$PREFIX/share/applications/tdp-gui.desktop"
   sudo systemctl daemon-reload
+  # The enable links pointed at the removed units; point them at the package's.
+  [[ -z $enabled ]] || sudo systemctl reenable tdpd.service
+  sudo systemctl --global reenable tdp-tray.service
   hash -r
 }
 
 # Installs a .deb or .rpm with the system's package manager. An existing
 # config is kept: apt is told to keep it, rpm saves the new one as .rpmnew.
+# A failed install leaves an earlier tarball install as it was.
 install_native_package() {
   local pkg
   pkg=$(realpath "$1")
-  remove_tarball_install
+  migrate_old_name
   say "Installing the package"
   case $pkg in
   *.deb)
@@ -181,6 +186,7 @@ install_native_package() {
     fi
     ;;
   esac
+  remove_tarball_install
 }
 
 # Installs the release tarball's files under $PREFIX and /etc.
