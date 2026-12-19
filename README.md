@@ -6,10 +6,10 @@
 
 **Power, thermal and CPU tuning for AMD Ryzen mobile APUs on Linux.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/isaiah76/ryzen-power-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/isaiah76/ryzen-power-manager/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/isaiah76/ryzen-power-manager?style=flat-square&label=release)](https://github.com/isaiah76/ryzen-power-manager/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/iceyio/ryzen-power-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/iceyio/ryzen-power-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/iceyio/ryzen-power-manager?style=flat-square&label=release)](https://github.com/iceyio/ryzen-power-manager/releases/latest)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square&logo=linux&logoColor=white)](https://github.com/isaiah76/ryzen-power-manager)
+[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square&logo=linux&logoColor=white)](https://github.com/iceyio/ryzen-power-manager)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-lightgrey?style=flat-square)](LICENSE-MIT)
 
 <br />
@@ -18,7 +18,7 @@
 
 <br />
 
-[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/isaiah76/ryzen-power-manager/releases/latest)
+[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/iceyio/ryzen-power-manager/releases/latest)
 
 </div>
 
@@ -33,10 +33,10 @@ A desktop app, system tray, CLI, and background daemon for tuning AMD Ryzen lapt
 ## Install
 
 ```sh
-curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
-The installer uses the Arch package, the `.deb` on Debian and Ubuntu, or the `.rpm` on Fedora and openSUSE (both include `ryzenadj`), and installs static binaries elsewhere. To install a package by hand, download it from the [latest release](https://github.com/isaiah76/ryzen-power-manager/releases/latest), then:
+The installer uses the Arch package, the `.deb` on Debian and Ubuntu, or the `.rpm` on Fedora and openSUSE (both include `ryzenadj`), and installs static binaries elsewhere. To install a package by hand, download it from the [latest release](https://github.com/iceyio/ryzen-power-manager/releases/latest), then:
 
 ```sh
 sudo apt install ./ryzen-power-manager-x86_64.deb                         # Debian, Ubuntu

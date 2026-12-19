@@ -1,6 +1,6 @@
 [Unit]
 Description=ryzen-power-manager daemon (AMD Ryzen power limits)
-Documentation=https://github.com/isaiah76/ryzen-power-manager
+Documentation=https://github.com/iceyio/ryzen-power-manager
 After=systemd-modules-load.service tlp.service power-profiles-daemon.service
 
 [Service]

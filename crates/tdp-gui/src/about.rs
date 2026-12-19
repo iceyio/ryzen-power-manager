@@ -5,12 +5,12 @@ use tdp_core::cpu::Cpu;
 use tdp_core::envelope::Envelope;
 use tdp_core::sensors;
 
-pub const SOURCE_URL: &str = "https://github.com/isaiah76/ryzen-power-manager";
+pub const SOURCE_URL: &str = "https://github.com/iceyio/ryzen-power-manager";
 /// The Source row's text: the URL without its scheme.
-pub const SOURCE_LABEL: &str = "github.com/isaiah76/ryzen-power-manager";
+pub const SOURCE_LABEL: &str = "github.com/iceyio/ryzen-power-manager";
 
 pub const CREDITS: &[(&str, &str)] = &[
-    ("Made by", "isaiah76"),
+    ("Made by", "iceyio"),
     ("Power limits", "RyzenAdj by FlyGoat"),
     ("Kernel module", "ryzen_smu by amkillam"),
     ("Interface", "iced"),

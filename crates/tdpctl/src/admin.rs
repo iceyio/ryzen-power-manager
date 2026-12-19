@@ -289,7 +289,7 @@ pub const TARBALL_FILES: &[&str] = &[
     "/usr/local/share/icons/hicolor/256x256/apps/ryzen-power-manager.png",
     "/usr/local/share/applications/tdp-gui.desktop",
     "/usr/local/bin/tdpctl",
-    "/usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy",
+    "/usr/share/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy",
 ];
 
 /// How many of `TARBALL_FILES`, at the end, are removed after daemon-reload.
@@ -1212,7 +1212,7 @@ mod tests {
                 .trim_matches('"')
                 .replace("$PREFIX", "/usr/local")
                 .replace("$CONFIG", "/etc/ryzen-power-manager/config.toml")
-                .replace("$POLICY", "io.github.isaiah76.ryzen-power-manager.policy");
+                .replace("$POLICY", "io.github.iceyio.ryzen-power-manager.policy");
             if skip.contains(&dest.as_str()) {
                 continue;
             }

@@ -3,8 +3,8 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>ryzen-power-manager</vendor>
-  <vendor_url>https://github.com/isaiah76/ryzen-power-manager</vendor_url>
-  <action id="io.github.isaiah76.ryzen-power-manager.apply-config">
+  <vendor_url>https://github.com/iceyio/ryzen-power-manager</vendor_url>
+  <action id="io.github.iceyio.ryzen-power-manager.apply-config">
     <description>Manage ryzen-power-manager</description>
     <message>Authentication is required to manage ryzen-power-manager</message>
     <icon_name>ryzen-power-manager</icon_name>

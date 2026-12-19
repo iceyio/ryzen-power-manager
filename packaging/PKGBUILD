@@ -1,10 +1,10 @@
-# Maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
+# Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
 pkgname=ryzen-power-manager
 pkgver=2.2.0
 pkgrel=1
 pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
-url="https://github.com/isaiah76/ryzen-power-manager"
+url="https://github.com/iceyio/ryzen-power-manager"
 license=('MIT OR Apache-2.0')
 depends=('ryzenadj' 'gcc-libs' 'glibc' 'polkit' 'libxkbcommon' 'wayland' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
 makedepends=('cargo')
@@ -48,7 +48,7 @@ package() {
   install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
   install -Dm644 packaging/tdp-tray.service "$pkgdir/usr/lib/systemd/user/tdp-tray.service"
   install -Dm644 packaging/tdp-gui.desktop -t "$pkgdir/usr/share/applications/"
-  install -Dm644 packaging/io.github.isaiah76.ryzen-power-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
+  install -Dm644 packaging/io.github.iceyio.ryzen-power-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
   install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"

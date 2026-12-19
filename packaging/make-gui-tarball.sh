@@ -15,7 +15,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 dir=$stage/$name
 install -Dm755 target/release/tdp-gui -t "$dir/bin/"
-install -Dm644 packaging/{tdp-gui.desktop,io.github.isaiah76.ryzen-power-manager.policy} -t "$dir/"
+install -Dm644 packaging/{tdp-gui.desktop,io.github.iceyio.ryzen-power-manager.policy} -t "$dir/"
 
 mkdir -p "$out"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"

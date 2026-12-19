@@ -11,12 +11,12 @@
 # the tdpd service and runs 'tdpctl repair' (which offers to add iomem=relaxed
 # to the boot loader). Run it as your normal user; it uses sudo.
 #
-# Usage: curl -fsSL https://github.com/isaiah76/ryzen-power-manager/releases/latest/download/install.sh | bash
+# Usage: curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
 #    or: bash install.sh [ryzen-power-manager-x86_64.{pkg.tar.zst,deb,rpm} |
 #                         ryzen-power-manager-x86_64-linux.tar.gz [ryzen-power-manager-gui-x86_64-linux.tar.gz]]
 set -euo pipefail
 
-RELEASE_URL=https://github.com/isaiah76/ryzen-power-manager/releases/latest/download
+RELEASE_URL=https://github.com/iceyio/ryzen-power-manager/releases/latest/download
 CONFIG=/etc/ryzen-power-manager/config.toml
 PREFIX=/usr/local
 SBIN_DIRS=${SBIN_DIRS:-/usr/sbin:/sbin}
@@ -204,7 +204,8 @@ migrate_old_name() {
   sudo rm -rf /etc/ryzen-tdp-manager /var/lib/ryzen-tdp-manager \
     /etc/sysusers.d/ryzen-tdp-manager.conf \
     "$PREFIX/share/icons/hicolor/256x256/apps/ryzen-tdp-manager.png" \
-    /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy
+    /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-tdp-manager.policy \
+    /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy
 }
 
 install_tarball() {
@@ -250,7 +251,7 @@ smu_hints() {
   fi
 }
 
-POLICY=io.github.isaiah76.ryzen-power-manager.policy
+POLICY=io.github.iceyio.ryzen-power-manager.policy
 
 # Installs the polkit policy with its exec.path pointing at tdpctl.
 install_policy() {
@@ -275,6 +276,7 @@ install_gui() {
   sudo install -Dm755 "$dir/bin/tdp-gui" -t "$PREFIX/bin/"
   sudo install -Dm644 "$dir/tdp-gui.desktop" /usr/local/share/applications/tdp-gui.desktop
   install_policy "$dir/$POLICY" "/usr/share/polkit-1/actions/$POLICY" "$PREFIX/bin/tdpctl"
+  sudo rm -f /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy
   say "Installed $PREFIX/bin/tdp-gui"
   if ! pgrep -f 'polkit.*agent|polkit-gnome|polkit-kde|hyprpolkitagent|lxpolkit|polkit-mate' >/dev/null; then
     warn "No polkit agent seems to be running; tdp-gui needs one to save settings."

@@ -8,11 +8,11 @@ version: ${VERSION}
 release: 1
 section: utils
 priority: optional
-maintainer: isaiah76 <136171343+isaiah76@users.noreply.github.com>
+maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
 description: |-
   Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs.
   Includes ryzenadj (LGPL-3.0) in /usr/libexec/ryzen-power-manager.
-homepage: https://github.com/isaiah76/ryzen-power-manager
+homepage: https://github.com/iceyio/ryzen-power-manager
 license: MIT OR Apache-2.0, ryzenadj LGPL-3.0
 
 contents:
@@ -44,8 +44,8 @@ contents:
     dst: /etc/xdg/autostart/tdp-tray.desktop
   - src: packaging/tdp-gui.desktop
     dst: /usr/share/applications/tdp-gui.desktop
-  - src: packaging/io.github.isaiah76.ryzen-power-manager.policy
-    dst: /usr/share/polkit-1/actions/io.github.isaiah76.ryzen-power-manager.policy
+  - src: packaging/io.github.iceyio.ryzen-power-manager.policy
+    dst: /usr/share/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy
   - src: crates/tdp-tray/assets/ryzen-power-manager.png
     dst: /usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png
   - src: README.md
