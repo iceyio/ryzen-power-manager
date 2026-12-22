@@ -22,6 +22,7 @@ use tdp_core::validate::validate_for_cpu;
 
 pub const PINNED_MESSAGE: &str = "Used as the profile in manual mode";
 pub const UNINSTALL_RUNNING: &str = "Wait for Uninstall to finish";
+pub const SAVE_RUNNING: &str = "Wait for the save to finish";
 pub const WINDOW_WIDTH: f32 = 920.0;
 pub const WINDOW_HEIGHT: f32 = 760.0;
 
@@ -581,8 +582,13 @@ impl App {
     }
 
     /// Applies one edit to the draft. The draft is dropped again when it
-    /// matches the loaded config.
+    /// matches the loaded config. Refused while a save runs: the reload after
+    /// it would drop the edit.
     fn edit<T>(&mut self, f: impl FnOnce(&mut Config) -> Result<T, EditError>) -> Option<T> {
+        if self.saving {
+            self.notice = Some(SAVE_RUNNING.into());
+            return None;
+        }
         let loaded = self.loaded.as_ref().ok()?;
         let mut draft = self.draft.take().unwrap_or_else(|| loaded.cfg.clone());
         let result = f(&mut draft);
@@ -1793,6 +1799,19 @@ mod tests {
         a.saving = true;
         send(&mut a, Message::Discard);
         assert!(a.is_dirty());
+    }
+
+    #[test]
+    fn edits_refused_while_saving() {
+        let mut a = app();
+        send(&mut a, Message::SetReapply(120));
+        a.saving = true;
+        send(&mut a, Message::SetReapply(300));
+        assert_eq!(a.config().unwrap().daemon.reapply_interval_secs, 120);
+        assert_eq!(a.notice.as_deref(), Some(SAVE_RUNNING));
+        send(&mut a, Message::Saved(SaveOutcome::Cancelled));
+        send(&mut a, Message::SetReapply(300));
+        assert_eq!(a.config().unwrap().daemon.reapply_interval_secs, 300);
     }
 
     #[test]
