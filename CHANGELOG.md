@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-22
+
 ### Added
 
 - `ryzen-power-manager-nogui`, a package without the settings window, as a
@@ -420,7 +422,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.4...HEAD
+[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.4.0
 [2.3.4]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.4
 [2.3.3]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.3
 [2.3.2]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.2
