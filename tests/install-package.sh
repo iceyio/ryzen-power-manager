@@ -4,12 +4,17 @@
 # checks that `tdpctl uninstall` removes the package. Run as root. Containers
 # run no systemd: the package scripts skip what needs it, and install.sh's own
 # systemctl calls and uninstall get stubs.
-# Usage: tests/install-package.sh path/to/ryzen-power-manager-x86_64.{deb,rpm}
+# Usage: tests/install-package.sh path/to/ryzen-power-manager[-nogui]-x86_64.{deb,rpm}
 # Set NO_GUI=1 for a package built without tdp-gui (Rust older than 1.88).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 pkg=$(realpath "$1")
+name=ryzen-power-manager
+if [[ ${pkg##*/} == *-nogui* ]]; then
+  name+=-nogui
+  NO_GUI=1
+fi
 # shellcheck source=install.sh
 source "$root/install.sh"
 
@@ -43,8 +48,9 @@ if ! command -v useradd >/dev/null; then
     dnf install -y shadow-utils
   fi
 fi
-useradd alice
-useradd bob
+for user in alice bob; do
+  id "$user" &>/dev/null || useradd "$user"
+done
 SUDO_UID=$(id -u alice) SUDO_USER=alice
 export SUDO_UID SUDO_USER
 install_native_package "$pkg"
@@ -53,7 +59,11 @@ for p in /usr/local/bin/tdpd /usr/local/bin/tdpctl /etc/systemd/system/tdpd.serv
   [[ ! -e $p ]] || fail "$p from the tarball install is still there"
 done
 bins=(/usr/bin/tdpd /usr/bin/tdpctl /usr/bin/tdp-tray)
-[[ -n ${NO_GUI:-} ]] || bins+=(/usr/bin/tdp-gui)
+if [[ -z ${NO_GUI:-} ]]; then
+  bins+=(/usr/bin/tdp-gui)
+else
+  [[ ! -e /usr/bin/tdp-gui ]] || fail "a package without the GUI has tdp-gui"
+fi
 for bin in "${bins[@]}"; do
   [[ -x $bin ]] || fail "$bin missing"
 done
@@ -78,10 +88,10 @@ tdpctl check-config "$work/forced.toml" || fail "installed config is invalid"
 
 # The fresh-install script with systemd faked: tdpd starts only when check-config passes.
 if command -v dpkg >/dev/null; then
-  cp /var/lib/dpkg/info/ryzen-power-manager.postinst "$work/postinst"
+  cp "/var/lib/dpkg/info/$name.postinst" "$work/postinst"
   fresh_args=(configure '')
 else
-  rpm -q --qf '%{POSTIN}' ryzen-power-manager >"$work/postinst"
+  rpm -q --qf '%{POSTIN}' "$name" >"$work/postinst"
   fresh_args=(1)
 fi
 mkdir -p "$work/fake-bin" /run/systemd/system
@@ -120,9 +130,9 @@ if ! command -v groupdel >/dev/null; then
 fi
 PATH="$work/stub-bin:$PATH" /usr/bin/tdpctl uninstall --yes
 if command -v dpkg >/dev/null; then
-  ! dpkg -s ryzen-power-manager >/dev/null 2>&1 || fail "dpkg still lists the package"
+  ! dpkg -s "$name" >/dev/null 2>&1 || fail "dpkg still lists the package"
 else
-  ! rpm -q ryzen-power-manager >/dev/null 2>&1 || fail "rpm still lists the package"
+  ! rpm -q "$name" >/dev/null 2>&1 || fail "rpm still lists the package"
 fi
 for p in /usr/bin/tdpd /usr/bin/tdpctl "$ryzenadj" /etc/ryzen-power-manager /usr/lib/systemd/system/tdpd.service; do
   [[ ! -e $p ]] || fail "$p still exists after uninstall"

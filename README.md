@@ -36,6 +36,16 @@ Any distro:
 curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
+### Without the settings window
+
+`ryzen-power-manager-nogui` has the daemon, CLI and tray, but not `tdp-gui`. Download its `.pkg.tar.zst`, `.deb` or `.rpm` and `install.sh` from the [latest release](https://github.com/iceyio/ryzen-power-manager/releases/latest), then:
+
+```sh
+bash install.sh ryzen-power-manager-nogui-x86_64.deb   # or .rpm, .pkg.tar.zst
+```
+
+With the repositories below, install `ryzen-power-manager-nogui` instead of `ryzen-power-manager`. The two cannot be installed together: `install.sh` replaces one with the other and keeps your config.
+
 ### Automatic updates
 
 <details>
@@ -113,7 +123,7 @@ Then run `sudo nixos-rebuild switch`.
 **Arch Linux (PKGBUILD):**
 
 ```sh
-cd packaging && makepkg -si
+cd packaging && makepkg -si   # without tdp-gui: NOGUI=1 makepkg -si
 ```
 
 **Debian, Ubuntu, Fedora, openSUSE (.deb and .rpm, Rust 1.88+):** needs `cmake`, `pkg-config` and the libpci headers; downloads `ryzenadj` and `nfpm`.

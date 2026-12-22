@@ -15,3 +15,13 @@ Description: Power limits, tray and settings window for AMD Ryzen mobile APUs
  A daemon (tdpd) that sets power limits on AMD Ryzen mobile APUs, with a CLI
  (tdpctl), a tray icon and a settings window (tdp-gui, where the distribution's
  Rust is 1.88 or newer). Bundles ryzenadj in /usr/libexec/ryzen-power-manager.
+
+Package: ryzen-power-manager-nogui
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, systemd
+Conflicts: ryzen-power-manager
+Replaces: ryzen-power-manager
+Description: Power limits and tray for AMD Ryzen mobile APUs, without the GUI
+ A daemon (tdpd) that sets power limits on AMD Ryzen mobile APUs, with a CLI
+ (tdpctl) and a tray icon. The ryzen-power-manager package adds a settings
+ window. Bundles ryzenadj in /usr/libexec/ryzen-power-manager.

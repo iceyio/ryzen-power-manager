@@ -20,8 +20,9 @@ fi
 systemctl --global enable tdp-tray.service >/dev/null 2>&1 || true
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
-  # An upgrade takes effect at once, but never starts a tdpd that is off.
-  [ -n "$fresh" ] || systemctl try-restart tdpd.service || true
+  # An upgrade or a switch between variants takes effect at once, but never
+  # starts a tdpd that is off.
+  systemctl try-restart tdpd.service || true
 fi
 setup=
 if [ -n "$fresh" ]; then

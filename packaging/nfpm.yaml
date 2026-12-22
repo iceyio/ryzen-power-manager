@@ -1,6 +1,6 @@
 # The .deb and .rpm, built by packaging/make-packages.sh, which sets VERSION
 # and puts the built binaries in target/pkg-stage. Paths are relative to the
-# repository root.
+# repository root. The -nogui packages are this file without its "# gui" lines.
 name: ryzen-power-manager
 arch: amd64
 platform: linux
@@ -25,9 +25,9 @@ contents:
   - src: target/pkg-stage/tdp-tray
     dst: /usr/bin/tdp-tray
     file_info: {mode: 0755}
-  - src: target/pkg-stage/tdp-gui
-    dst: /usr/bin/tdp-gui
-    file_info: {mode: 0755}
+  - src: target/pkg-stage/tdp-gui # gui
+    dst: /usr/bin/tdp-gui # gui
+    file_info: {mode: 0755} # gui
   - src: target/pkg-stage/ryzenadj
     dst: /usr/libexec/ryzen-power-manager/ryzenadj
     file_info: {mode: 0755}
@@ -42,10 +42,10 @@ contents:
     type: config|noreplace
   - src: packaging/tdp-tray.desktop
     dst: /etc/xdg/autostart/tdp-tray.desktop
-  - src: packaging/tdp-gui.desktop
-    dst: /usr/share/applications/tdp-gui.desktop
-  - src: packaging/io.github.iceyio.ryzen-power-manager.policy
-    dst: /usr/share/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy
+  - src: packaging/tdp-gui.desktop # gui
+    dst: /usr/share/applications/tdp-gui.desktop # gui
+  - src: packaging/io.github.iceyio.ryzen-power-manager.policy # gui
+    dst: /usr/share/polkit-1/actions/io.github.iceyio.ryzen-power-manager.policy # gui
   - src: crates/tdp-tray/assets/ryzen-power-manager.png
     dst: /usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png
   - src: README.md
@@ -72,30 +72,30 @@ overrides:
       - libpci3
       - libudev1
       - systemd
-      - polkitd | policykit-1
-    recommends:
-      - pkexec | policykit-1
-      - libxkbcommon0
-      - libwayland-client0
-      - libwayland-cursor0
-      - libx11-6
-      - libxcursor1
-      - libxi6
-      - libxrandr2
-      - libvulkan1
+      - polkitd | policykit-1 # gui
+    recommends: # gui
+      - pkexec | policykit-1 # gui
+      - libxkbcommon0 # gui
+      - libwayland-client0 # gui
+      - libwayland-cursor0 # gui
+      - libx11-6 # gui
+      - libxcursor1 # gui
+      - libxi6 # gui
+      - libxrandr2 # gui
+      - libvulkan1 # gui
   rpm:
     depends:
       - glibc >= 2.35
       - libpci.so.3()(64bit)
       - libudev.so.1()(64bit)
       - systemd
-      - polkit
-    recommends:
-      - libxkbcommon.so.0()(64bit)
-      - libwayland-client.so.0()(64bit)
-      - libwayland-cursor.so.0()(64bit)
-      - libX11.so.6()(64bit)
-      - libXcursor.so.1()(64bit)
-      - libXi.so.6()(64bit)
-      - libXrandr.so.2()(64bit)
-      - libvulkan.so.1()(64bit)
+      - polkit # gui
+    recommends: # gui
+      - libxkbcommon.so.0()(64bit) # gui
+      - libwayland-client.so.0()(64bit) # gui
+      - libwayland-cursor.so.0()(64bit) # gui
+      - libX11.so.6()(64bit) # gui
+      - libXcursor.so.1()(64bit) # gui
+      - libXi.so.6()(64bit) # gui
+      - libXrandr.so.2()(64bit) # gui
+      - libvulkan.so.1()(64bit) # gui

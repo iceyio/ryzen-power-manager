@@ -16,7 +16,7 @@ jobs:
     container: quay.io/archlinux/archlinux:base-devel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build the Arch package from the tag's PKGBUILD
+      - name: Build the Arch packages from the tag's PKGBUILD
         run: |
           version=${GITHUB_REF_NAME#v}
           grep -qx "pkgver=$version" packaging/PKGBUILD \
@@ -31,10 +31,14 @@ jobs:
           su builder -c 'cd ~ && updpkgsums && makepkg --nodeps --noconfirm'
           cp /home/builder/ryzen-power-manager-"$version"-*-x86_64.pkg.tar.zst \
             ryzen-power-manager-x86_64.pkg.tar.zst
+          # The same build again, packaged without tdp-gui.
+          su builder -c 'cd ~ && NOGUI=1 makepkg --nodeps --noconfirm --noextract --nocheck'
+          cp /home/builder/ryzen-power-manager-nogui-"$version"-*-x86_64.pkg.tar.zst \
+            ryzen-power-manager-nogui-x86_64.pkg.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
-          path: ryzen-power-manager-x86_64.pkg.tar.zst
+          path: ryzen-power-manager-*.pkg.tar.zst
 
   tarball:
     runs-on: ubuntu-latest
@@ -78,6 +82,8 @@ jobs:
           path: |
             ryzen-power-manager-x86_64.deb
             ryzen-power-manager-x86_64.rpm
+            ryzen-power-manager-nogui-x86_64.deb
+            ryzen-power-manager-nogui-x86_64.rpm
             ryzenadj-*-source.tar.gz
 
   # Pushes the release to the Open Build Service, which rebuilds the repos.
@@ -142,7 +148,9 @@ jobs:
           # install.sh checks its downloads against this.
           assets=(ryzen-power-manager-x86_64.pkg.tar.zst ryzen-power-manager-x86_64-linux.tar.gz
             ryzen-power-manager-gui-x86_64-linux.tar.gz ryzen-power-manager-x86_64.deb
-            ryzen-power-manager-x86_64.rpm ryzenadj-*-source.tar.gz install.sh)
+            ryzen-power-manager-x86_64.rpm ryzen-power-manager-nogui-x86_64.pkg.tar.zst
+            ryzen-power-manager-nogui-x86_64.deb ryzen-power-manager-nogui-x86_64.rpm
+            ryzenadj-*-source.tar.gz install.sh)
           sha256sum "${assets[@]}" >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md \
             "${assets[@]}" SHA256SUMS

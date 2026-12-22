@@ -14,6 +14,7 @@ override_dh_auto_build:
 
 override_dh_auto_install:
 	packaging/obs/build.sh install debian/ryzen-power-manager
+	NOGUI=1 packaging/obs/build.sh install debian/ryzen-power-manager-nogui
 
 override_dh_auto_clean:
 	rm -rf target

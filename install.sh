@@ -12,7 +12,7 @@
 # to the boot loader). Run it as your normal user; it uses sudo.
 #
 # Usage: curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
-#    or: bash install.sh [ryzen-power-manager-x86_64.{pkg.tar.zst,deb,rpm} |
+#    or: bash install.sh [ryzen-power-manager[-nogui]-x86_64.{pkg.tar.zst,deb,rpm} |
 #                         ryzen-power-manager-x86_64-linux.tar.gz [ryzen-power-manager-gui-x86_64-linux.tar.gz]]
 set -euo pipefail
 
@@ -129,9 +129,10 @@ download_release() {
 
 install_arch_package() {
   local pkg=$1 work=$2
-  # pacman would replace a config left by an earlier manual install; keep it.
+  # pacman would replace a config left by an earlier manual install, or by the
+  # other variant (with or without tdp-gui); keep it.
   local kept=
-  if [[ -e $CONFIG ]] && ! pacman -Qo "$CONFIG" &>/dev/null; then
+  if [[ -e $CONFIG && $(pacman -Qqo "$CONFIG" 2>/dev/null) != "$(pacman -Qqp "$pkg")" ]]; then
     kept=$work/config.toml
     cp "$CONFIG" "$kept"
   fi
@@ -169,8 +170,12 @@ remove_tarball_install() {
 # config is kept: apt is told to keep it, rpm saves the new one as .rpmnew.
 # A failed install leaves an earlier tarball install as it was.
 install_native_package() {
-  local pkg
+  local pkg other=ryzen-power-manager-nogui switch=
   pkg=$(realpath "$1")
+  # The variants with and without tdp-gui conflict. apt replaces one with the
+  # other by itself; dnf and zypper have to be told.
+  [[ ${pkg##*/} != *-nogui* ]] || other=ryzen-power-manager
+  ! rpm -q "$other" &>/dev/null || switch=1
   migrate_old_name
   say "Installing the package"
   case $pkg in
@@ -181,9 +186,9 @@ install_native_package() {
     ;;
   *.rpm)
     if command -v dnf >/dev/null; then
-      sudo dnf install -y "$pkg"
+      sudo dnf install -y ${switch:+--allowerasing} "$pkg"
     else
-      sudo zypper --non-interactive install --allow-unsigned-rpm "$pkg"
+      sudo zypper --non-interactive install --allow-unsigned-rpm "$pkg" ${switch:+"!$other"}
     fi
     ;;
   esac

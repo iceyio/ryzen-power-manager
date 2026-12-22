@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `ryzen-power-manager-nogui`, a package without the settings window, as a
+  `.deb`, `.rpm` and Arch package and in the Open Build Service repositories.
+
 ## [2.3.4] - 2026-12-22
 
 ### Changed

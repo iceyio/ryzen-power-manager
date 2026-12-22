@@ -1,31 +1,43 @@
 # Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
 # Arch recipe for the Open Build Service: builds offline from the tarball that
 # make-obs-sources.sh writes, with ryzenadj bundled.
-pkgname=ryzen-power-manager
+pkgbase=ryzen-power-manager
+pkgname=(ryzen-power-manager ryzen-power-manager-nogui)
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
 url="https://github.com/iceyio/ryzen-power-manager"
 license=('MIT OR Apache-2.0' 'LGPL-3.0-only')
-depends=('gcc-libs' 'glibc' 'pciutils' 'polkit' 'systemd' 'libxkbcommon' 'wayland' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
+depends=('gcc-libs' 'glibc' 'pciutils' 'systemd')
 makedepends=('rust' 'cmake')
-optdepends=('vulkan-icd-loader: GPU rendering for tdp-gui')
 backup=('etc/ryzen-power-manager/config.toml')
-replaces=('ryzen-tdp-manager')
-conflicts=('ryzen-tdp-manager')
 install=ryzen-power-manager.install
-source=("$pkgname-$pkgver.tar.xz")
+source=("$pkgbase-$pkgver.tar.xz")
 sha256sums=('@SHA256@')
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgbase-$pkgver"
   packaging/obs/build.sh build
 }
 
-package() {
-  cd "$pkgname-$pkgver"
+_install() {
+  cd "$pkgbase-$pkgver"
   packaging/obs/build.sh install "$pkgdir"
   install -d "$pkgdir/usr/share/licenses/$pkgname"
   mv "$pkgdir/usr/share/doc/$pkgname"/*LICENSE* "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_ryzen-power-manager() {
+  pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
+  depends+=('polkit' 'libxkbcommon' 'wayland' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
+  optdepends=('vulkan-icd-loader: GPU rendering for tdp-gui')
+  replaces=('ryzen-tdp-manager')
+  conflicts=('ryzen-tdp-manager')
+  _install
+}
+
+package_ryzen-power-manager-nogui() {
+  pkgdesc="Power manager daemon, CLI and tray for AMD Ryzen mobile APUs (wraps ryzenadj), without the settings window"
+  conflicts=('ryzen-power-manager' 'ryzen-tdp-manager')
+  NOGUI=1 _install
 }

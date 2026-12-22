@@ -40,7 +40,7 @@ inline() {
     exit 1
   }
   awk -v tag="$1" -v file="$2" '
-    $0 == tag { while ((getline l < file) > 0) if (l !~ /^#!/) print l; next }
+    $0 == tag { while ((getline l < file) > 0) if (l !~ /^#!/) print l; close(file); next }
     { print }'
 }
 s=packaging/pkg-scripts
@@ -58,7 +58,10 @@ ryzen-power-manager ($version-1) unstable; urgency=medium
 CHANGELOG
 cp packaging/obs/debian.control packaging/obs/debian.rules packaging/obs/ryzen-power-manager-rpmlintrc \
   packaging/ryzen-power-manager.install "$out/"
-cp $s/postinstall.sh "$out/debian.postinst"
-cp $s/preremove.sh "$out/debian.prerm"
-cp $s/postremove.sh "$out/debian.postrm"
+# debian/postinst is the first package's; the other one needs its name in front.
+for pkg in '' ryzen-power-manager-nogui.; do
+  cp $s/postinstall.sh "$out/debian.${pkg}postinst"
+  cp $s/preremove.sh "$out/debian.${pkg}prerm"
+  cp $s/postremove.sh "$out/debian.${pkg}postrm"
+done
 ls "$out"

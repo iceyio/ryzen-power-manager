@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the .deb and .rpm: glibc builds of all four binaries plus ryzenadj,
+# Builds the .deb and .rpm, each also as -nogui without tdp-gui: glibc builds of all four binaries plus ryzenadj,
 # built from the version install.sh pins. Run it on the oldest glibc the
 # packages support (Ubuntu 22.04 in CI). Needs cmake, pkg-config and the libpci
 # headers; downloads a checksummed nfpm when it is not on PATH. Also writes
@@ -49,8 +49,16 @@ if [[ -z $nfpm ]]; then
   tar -C "$work" -xzf "$work/nfpm.tar.gz" nfpm
   nfpm=$work/nfpm
 fi
+# The two variants own the same files, so they cannot be installed together.
+sed '/# gui$/d
+  s/^name: .*/&-nogui\nconflicts: [ryzen-power-manager]/
+  s/, tray and settings window/ and tray/
+  s|/usr/share/doc/ryzen-power-manager/|/usr/share/doc/ryzen-power-manager-nogui/|
+  s/^  deb:$/&\n    replaces: [ryzen-power-manager]/' packaging/nfpm.yaml >"$work/nogui.yaml"
 for format in deb rpm; do
   VERSION=$version "$nfpm" package -f packaging/nfpm.yaml -p "$format" \
     -t "$out/ryzen-power-manager-x86_64.$format"
+  VERSION=$version "$nfpm" package -f "$work/nogui.yaml" -p "$format" \
+    -t "$out/ryzen-power-manager-nogui-x86_64.$format"
 done
 ls "$out"

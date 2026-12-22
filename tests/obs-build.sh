@@ -21,8 +21,11 @@ fedora | opensuse-*)
     zypper --non-interactive install "${deps[@]}"
   fi
   rpmbuild -bb --define "_sourcedir $src" --define "_topdir $work" "$src/ryzen-power-manager.spec"
-  tests=$(find "$work/RPMS" -name 'ryzen-power-manager-*.rpm')
-  "$root/tests/install-package.sh" "$tests"
+  full=$(find "$work/RPMS" -name 'ryzen-power-manager-[0-9]*.rpm')
+  nogui=$(find "$work/RPMS" -name 'ryzen-power-manager-nogui-*.rpm')
+  "$root/tests/install-package.sh" "$full"
+  "$root/tests/install-package.sh" "$nogui"
+  "$root/tests/switch-package.sh" "$full" "$nogui"
   ;;
 debian | ubuntu)
   export DEBIAN_FRONTEND=noninteractive
@@ -41,6 +44,8 @@ debian | ubuntu)
   gui=
   grep -q usr/bin/tdp-gui < <(dpkg-deb -c "$work"/ryzen-power-manager_*.deb) || gui=1
   NO_GUI=$gui "$root/tests/install-package.sh" "$work"/ryzen-power-manager_*.deb
+  "$root/tests/install-package.sh" "$work"/ryzen-power-manager-nogui_*.deb
+  "$root/tests/switch-package.sh" "$work"/ryzen-power-manager_*.deb "$work"/ryzen-power-manager-nogui_*.deb
   ;;
 arch)
   pacman -Syu --noconfirm --needed base-devel
@@ -55,13 +60,18 @@ arch)
   # a reinstall (pacman's upgrade path) adds no one.
   useradd alice
   useradd bob
-  SUDO_UID=$(id -u alice) SUDO_USER=alice pacman -U --noconfirm "$work"/ryzen-power-manager-*.pkg.tar.zst
+  SUDO_UID=$(id -u alice) SUDO_USER=alice pacman -U --noconfirm "$work"/ryzen-power-manager-[0-9]*.pkg.tar.zst
   grep -qi usage <<<"$(/usr/libexec/ryzen-power-manager/ryzenadj --help 2>&1 || true)"
   tdpctl --version
   getent group tdp >/dev/null
   [[ " $(id -nG alice) " == *" tdp "* ]]
-  SUDO_UID=$(id -u bob) SUDO_USER=bob pacman -U --noconfirm "$work"/ryzen-power-manager-*.pkg.tar.zst
+  SUDO_UID=$(id -u bob) SUDO_USER=bob pacman -U --noconfirm "$work"/ryzen-power-manager-[0-9]*.pkg.tar.zst
   [[ " $(id -nG bob) " != *" tdp "* ]]
+  # Switch to the package without tdp-gui; --noconfirm would refuse to replace.
+  (yes || true) | pacman -U "$work"/ryzen-power-manager-nogui-*.pkg.tar.zst
+  [[ ! -e /usr/bin/tdp-gui ]]
+  ! pacman -Q ryzen-power-manager
+  tdpctl --version
   ;;
 *)
   echo "unsupported distro: $ID" >&2

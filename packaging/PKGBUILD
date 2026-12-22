@@ -1,5 +1,7 @@
 # Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
-pkgname=ryzen-power-manager
+# NOGUI=1 makepkg builds ryzen-power-manager-nogui, without tdp-gui.
+_name=ryzen-power-manager
+pkgname=$_name${NOGUI:+-nogui}
 pkgver=2.3.4
 pkgrel=1
 pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
@@ -14,41 +16,51 @@ backup=('etc/ryzen-power-manager/config.toml')
 # The project was called ryzen-tdp-manager before 2.0.0.
 replaces=('ryzen-tdp-manager')
 conflicts=('ryzen-tdp-manager')
+if [[ -n ${NOGUI:-} ]]; then
+  pkgdesc="Power manager daemon, CLI and tray for AMD Ryzen mobile APUs (wraps ryzenadj), without the settings window"
+  depends=('ryzenadj' 'gcc-libs' 'glibc')
+  optdepends=("${optdepends[0]}")
+  replaces=()
+  conflicts+=("$_name")
+fi
 install=ryzen-power-manager.install
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$_name-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
 sha256sums=('57cf83a65a4f4d9be76c04d9e86fff98b32fc5324a6913434124e11be0fe15be')
 
 prepare() {
-  cd "$pkgname-$pkgver"
+  cd "$_name-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$_name-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release
+  cargo build --frozen --release --workspace ${NOGUI:+--exclude tdp-gui}
 }
 
 check() {
-  cd "$pkgname-$pkgver"
+  cd "$_name-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
-  cargo test --frozen --release
+  cargo test --frozen --release --workspace ${NOGUI:+--exclude tdp-gui}
   BIN_DIR=target/release tests/smoke.sh
 }
 
 package() {
-  cd "$pkgname-$pkgver"
-  install -Dm755 target/release/{tdpd,tdpctl,tdp-tray,tdp-gui} -t "$pkgdir/usr/bin/"
+  cd "$_name-$pkgver"
+  install -Dm755 target/release/{tdpd,tdpctl,tdp-tray} -t "$pkgdir/usr/bin/"
   install -Dm644 packaging/tdpd.service "$pkgdir/usr/lib/systemd/system/tdpd.service"
   install -Dm644 packaging/tdp.sysusers "$pkgdir/usr/lib/sysusers.d/ryzen-power-manager.conf"
   install -Dm644 packaging/config.toml "$pkgdir/etc/ryzen-power-manager/config.toml"
   install -Dm644 packaging/tdp-tray.desktop "$pkgdir/etc/xdg/autostart/tdp-tray.desktop"
   install -Dm644 packaging/tdp-tray.service "$pkgdir/usr/lib/systemd/user/tdp-tray.service"
-  install -Dm644 packaging/tdp-gui.desktop -t "$pkgdir/usr/share/applications/"
-  install -Dm644 packaging/io.github.iceyio.ryzen-power-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
+  if [[ -z ${NOGUI:-} ]]; then
+    install -Dm755 target/release/tdp-gui -t "$pkgdir/usr/bin/"
+    install -Dm644 packaging/tdp-gui.desktop -t "$pkgdir/usr/share/applications/"
+    install -Dm644 packaging/io.github.iceyio.ryzen-power-manager.policy -t "$pkgdir/usr/share/polkit-1/actions/"
+  fi
   install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/ryzen-power-manager.png"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname/"

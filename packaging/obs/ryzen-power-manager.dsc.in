@@ -1,6 +1,6 @@
 Format: 1.0
 Source: ryzen-power-manager
-Binary: ryzen-power-manager
+Binary: ryzen-power-manager, ryzen-power-manager-nogui
 Architecture: amd64
 Version: @VERSION@-1
 Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>

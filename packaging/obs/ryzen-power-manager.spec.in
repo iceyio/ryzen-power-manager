@@ -41,6 +41,19 @@ ryzen-power-manager sets power limits on AMD Ryzen mobile APUs through a
 daemon (tdpd), with a CLI (tdpctl), a tray icon and a settings window. It
 bundles ryzenadj in /usr/libexec/ryzen-power-manager.
 
+%package nogui
+Summary:        Power limits and tray for AMD Ryzen mobile APUs, without the GUI
+Requires:       hicolor-icon-theme
+Requires:       systemd
+Requires(post): systemd
+# Both own the same files.
+Conflicts:      ryzen-power-manager
+
+%description nogui
+ryzen-power-manager without its settings window: the daemon (tdpd), the CLI
+(tdpctl) and the tray icon. Bundles ryzenadj in
+/usr/libexec/ryzen-power-manager.
+
 %prep
 %autosetup
 
@@ -49,6 +62,7 @@ packaging/obs/build.sh build
 
 %install
 packaging/obs/build.sh install %{buildroot}
+NOGUI=1 packaging/obs/build.sh install %{buildroot}
 
 %post
 @POSTINSTALL@
@@ -57,6 +71,15 @@ packaging/obs/build.sh install %{buildroot}
 @PREREMOVE@
 
 %postun
+@POSTREMOVE@
+
+%post nogui
+@POSTINSTALL@
+
+%preun nogui
+@PREREMOVE@
+
+%postun nogui
 @POSTREMOVE@
 
 %files
@@ -77,3 +100,18 @@ packaging/obs/build.sh install %{buildroot}
 %{_datadir}/icons/hicolor/256x256/apps/ryzen-power-manager.png
 # build.sh puts the docs here on every distro (openSUSE's docdir differs).
 /usr/share/doc/ryzen-power-manager
+
+%files nogui
+%license LICENSE-MIT LICENSE-APACHE
+%{_bindir}/tdpd
+%{_bindir}/tdpctl
+%{_bindir}/tdp-tray
+/usr/libexec/ryzen-power-manager
+%{_unitdir}/tdpd.service
+%{_userunitdir}/tdp-tray.service
+%{_sysusersdir}/ryzen-power-manager.conf
+%dir %{_sysconfdir}/ryzen-power-manager
+%config(noreplace) %{_sysconfdir}/ryzen-power-manager/config.toml
+%config %{_sysconfdir}/xdg/autostart/tdp-tray.desktop
+%{_datadir}/icons/hicolor/256x256/apps/ryzen-power-manager.png
+/usr/share/doc/ryzen-power-manager-nogui
