@@ -16,10 +16,6 @@
 
 <img src="docs/assets/Ryzen%20Power%20Manager.png?v=2" alt="Ryzen Power Manager" width="800" />
 
-<br />
-
-[![Install](https://img.shields.io/badge/Install-Latest%20Release-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/iceyio/ryzen-power-manager/releases/latest)
-
 </div>
 
 ---
@@ -38,29 +34,10 @@ Any distro:
 curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
-### No GUI
-
-Daemon, CLI and tray, without `tdp-gui`.
-
-Debian, Ubuntu:
+No GUI (daemon, CLI and tray only):
 
 ```sh
-curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.deb}"
-bash install.sh ryzen-power-manager-nogui-x86_64.deb
-```
-
-Fedora, openSUSE:
-
-```sh
-curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.rpm}"
-bash install.sh ryzen-power-manager-nogui-x86_64.rpm
-```
-
-Arch Linux:
-
-```sh
-curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.pkg.tar.zst}"
-bash install.sh ryzen-power-manager-nogui-x86_64.pkg.tar.zst
+curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash -s -- --nogui
 ```
 
 ### Package repositories
@@ -132,7 +109,7 @@ Then run `sudo nixos-rebuild switch`.
 
 </details>
 
-> **Note:** it blocks `iomem=relaxed`, which power limits need. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
+> **Note:** Secure Boot blocks `iomem=relaxed`, which power limits need. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
 <summary>Build from source or uninstall</summary>
@@ -195,9 +172,3 @@ sudo tdpctl uninstall      # remove everything (asks first; --yes skips that)
 ```
 
 > **Note:** System tray starts automatically at login via `tdp-tray.service`. On standalone compositors without `graphical-session.target`, start it manually (e.g. `exec-once = tdp-tray` on Hyprland).
-
-## Configuration
-
-Profiles and daemon settings live in `/etc/ryzen-power-manager/config.toml` (editable via `tdp-gui`, or as root followed by `tdpctl check-config && tdpctl reload`).
-
-See [docs/configuration.md](docs/configuration.md) for the full schema and all options.
