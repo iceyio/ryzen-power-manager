@@ -18,6 +18,9 @@ use tdp_core::{cpu, locks};
 use tdp_core::{power, resume, sensors};
 
 const TICK: Duration = Duration::from_secs(2);
+/// Exit code for a config tdpd cannot use, or an unsupported CPU. tdpd.service
+/// names it, so systemd does not restart tdpd until someone fixes that.
+const EXIT_CONFIG: i32 = 78;
 
 /// The real machine, rooted at `/`.
 struct SystemHost {
@@ -158,7 +161,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Box::new(Ryzenadj::new(ryzenadj))
     };
     let mut sensor_reader = SensorReader::new(&args.sys_root);
-    let mut daemon = Daemon::new(
+    let daemon = Daemon::new(
         args.config,
         args.state_dir.join("state.json"),
         cpu,
@@ -168,7 +171,11 @@ fn run(args: Args) -> anyhow::Result<()> {
             root: args.sys_root,
         }),
         args.dry_run,
-    )?;
+    );
+    let mut daemon = daemon.unwrap_or_else(|e| {
+        log::error!("{e:#}");
+        std::process::exit(EXIT_CONFIG)
+    });
 
     let listener = server::bind(&args.socket)
         .with_context(|| format!("cannot listen on {}", args.socket.display()))?;

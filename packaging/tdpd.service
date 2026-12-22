@@ -9,6 +9,8 @@ ExecStart=/usr/bin/tdpd
 ExecReload=/usr/bin/tdpctl reload
 Restart=on-failure
 RestartSec=5
+# A bad config or unsupported CPU: a restart would fail the same way.
+RestartPreventExitStatus=78
 RuntimeDirectory=ryzen-power-manager
 RuntimeDirectoryMode=0755
 StateDirectory=ryzen-power-manager

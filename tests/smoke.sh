@@ -76,6 +76,12 @@ ctl detect --config "$work/config.toml" >/dev/null || fail "detect"
 out=$(ctl status 2>&1) && fail "status without daemon succeeded"
 grep -q "daemon not running" <<<"$out" || fail "unclear error: $out"
 
+echo "== a bad config exits with the code tdpd.service does not restart on"
+code=0
+"$bin/tdpd" --config "$work/bad.toml" --socket "$sock" --state-dir "$work/state" \
+  --sys-root "$work/root" 2>/dev/null || code=$?
+grep -qx "RestartPreventExitStatus=$code" "$root/packaging/tdpd.service" || fail "bad config exit code: $code"
+
 echo "== startup applies the AC profile"
 start_daemon
 wait_last "$BALANCED"
