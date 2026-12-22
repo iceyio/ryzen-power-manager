@@ -26,7 +26,7 @@ fi
 install=ryzen-power-manager.install
 source=("$_name-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
-sha256sums=('SKIP')
+sha256sums=('e9339356a54086d376bd56c35a4988cc1cc28d4af80c1effb053d2300353f596')
 
 prepare() {
   cd "$_name-$pkgver"
