@@ -22,7 +22,7 @@ actions=$(grep -c '<action id=' "$policy")
 # Without argv1 an action would cover every tdpctl command.
 [[ $(grep -c 'exec.argv1' "$policy") -eq $actions ]] || fail "an action has no exec.argv1"
 for cmd in repair uninstall; do
-  grep -A8 "ryzen-power-manager.$cmd\"" "$policy" | grep -q '<allow_active>auth_admin</allow_active>' ||
+  grep -q '<allow_active>auth_admin</allow_active>' < <(grep -A8 "ryzen-power-manager.$cmd\"" "$policy") ||
     fail "$cmd must always ask for the password"
 done
 grep -q '/usr/bin/tdpctl' "$work/out.policy" && fail "old path left"

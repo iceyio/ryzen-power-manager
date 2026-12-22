@@ -170,7 +170,7 @@ remove_tarball_install() {
 # config is kept: apt is told to keep it, rpm saves the new one as .rpmnew.
 # A failed install leaves an earlier tarball install as it was.
 install_native_package() {
-  local pkg other=ryzen-power-manager-nogui switch= kept=
+  local pkg other=ryzen-power-manager-nogui switch='' kept=''
   pkg=$(realpath "$1")
   # The variants with and without tdp-gui conflict. apt replaces one with the
   # other by itself; dnf and zypper have to be told.

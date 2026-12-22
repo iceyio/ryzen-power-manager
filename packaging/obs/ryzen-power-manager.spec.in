@@ -114,4 +114,5 @@ NOGUI=1 packaging/obs/build.sh install %{buildroot}
 %config(noreplace) %{_sysconfdir}/ryzen-power-manager/config.toml
 %config %{_sysconfdir}/xdg/autostart/tdp-tray.desktop
 %{_datadir}/icons/hicolor/256x256/apps/ryzen-power-manager.png
+/usr/share/ryzen-power-manager
 /usr/share/doc/ryzen-power-manager-nogui

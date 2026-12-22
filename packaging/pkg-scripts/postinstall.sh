@@ -25,6 +25,8 @@ if [ -d /run/systemd/system ]; then
   systemctl try-restart tdpd.service || true
 fi
 setup=
+# Left by preremove.sh when tdpd was on.
+was_on=/var/lib/ryzen-power-manager/was-enabled
 if [ -n "$fresh" ]; then
   # The user who ran sudo or pkexec, picked as `tdpctl repair` picks it.
   uid=${PKEXEC_UID:-${SUDO_UID:-0}}
@@ -37,19 +39,19 @@ if [ -n "$fresh" ]; then
     setup=1
   fi
   # tdpctl refuses check-config under pkexec; tdpd refuses unsupported CPUs.
-  if [ -d /run/systemd/system ] && env -u PKEXEC_UID /usr/bin/tdpctl check-config >/dev/null 2>&1 &&
+  if [ -d /run/systemd/system ] &&
+    { [ -e "$was_on" ] || env -u PKEXEC_UID /usr/bin/tdpctl check-config >/dev/null 2>&1; } &&
     systemctl enable --now tdpd.service; then
     echo "ryzen-power-manager: started tdpd."
   else
     setup=1
   fi
-elif [ -e /var/lib/ryzen-power-manager/was-enabled ]; then
-  # Removed earlier with tdpd on; see preremove.sh.
+elif [ -e "$was_on" ]; then
   systemctl enable --now tdpd.service || setup=1
 elif ! systemctl is-enabled --quiet tdpd.service 2>/dev/null; then
   setup=1
 fi
-rm -f /var/lib/ryzen-power-manager/was-enabled
+rm -f "$was_on"
 if [ -n "$setup" ]; then
   echo "ryzen-power-manager: check your CPU with 'tdpctl check-config', then run"
   echo "  sudo tdpctl repair"

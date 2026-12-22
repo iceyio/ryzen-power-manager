@@ -50,10 +50,13 @@ if [[ -z $nfpm ]]; then
   nfpm=$work/nfpm
 fi
 # The two variants own the same files, so they cannot be installed together.
+# The empty nogui file tells preremove.sh which variant is which.
+touch "$stage/nogui"
 sed '/# gui$/d
   s/^name: .*/&-nogui\nconflicts: [ryzen-power-manager]/
   s/, tray and settings window/ and tray/
   s|/usr/share/doc/ryzen-power-manager/|/usr/share/doc/ryzen-power-manager-nogui/|
+  s|^contents:$|&\n  - src: target/pkg-stage/nogui\n    dst: /usr/share/ryzen-power-manager/nogui|
   s/^  deb:$/&\n    replaces: [ryzen-power-manager]/' packaging/nfpm.yaml >"$work/nogui.yaml"
 for format in deb rpm; do
   VERSION=$version "$nfpm" package -f packaging/nfpm.yaml -p "$format" \

@@ -39,9 +39,13 @@ install)
   install -Dm644 packaging/tdp.sysusers "$d/usr/lib/sysusers.d/ryzen-power-manager.conf"
   install -Dm644 packaging/config.toml -t "$d/etc/ryzen-power-manager/"
   install -Dm644 packaging/tdp-tray.desktop -t "$d/etc/xdg/autostart/"
-  # Only tdp-gui runs tdpctl through pkexec.
-  [ -n "${NOGUI:-}" ] ||
+  if [ -n "${NOGUI:-}" ]; then
+    # Tells pkg-scripts/preremove.sh which variant this is.
+    install -Dm644 /dev/null "$d/usr/share/ryzen-power-manager/nogui"
+  else
+    # Only tdp-gui runs tdpctl through pkexec.
     install -Dm644 packaging/io.github.iceyio.ryzen-power-manager.policy -t "$d/usr/share/polkit-1/actions/"
+  fi
   install -Dm644 crates/tdp-tray/assets/ryzen-power-manager.png -t "$d/usr/share/icons/hicolor/256x256/apps/"
   install -Dm644 README.md LICENSE-MIT LICENSE-APACHE -t "$doc/"
   install -Dm644 ryzenadj/LICENSE "$doc/ryzenadj-LICENSE"
