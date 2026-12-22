@@ -72,8 +72,7 @@ enum Command {
     },
 }
 
-/// The polkit policy lets pkexec run tdpctl as root with any arguments, and
-/// `auth_admin_keep` reuses the password for a while. Only the admin commands
+/// pkexec can run tdpctl as root with any arguments. Only the admin commands
 /// (`apply-config`, `repair`, `restart`, `uninstall`: fixed paths and
 /// commands, checked input) may run that way: `check-config` or
 /// `detect --config` would print root-only files.

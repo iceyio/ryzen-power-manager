@@ -17,7 +17,14 @@ fail() {
 
 policy=$root/packaging/io.github.iceyio.ryzen-power-manager.policy
 install_policy "$policy" "$work/out.policy" /usr/local/bin/tdpctl >/dev/null
-[[ $(grep -c '>/usr/local/bin/tdpctl<' "$work/out.policy") -eq 1 ]] || fail "exec.path not rewritten"
+actions=$(grep -c '<action id=' "$policy")
+[[ $(grep -c '>/usr/local/bin/tdpctl<' "$work/out.policy") -eq $actions ]] || fail "exec.path not rewritten"
+# Without argv1 an action would cover every tdpctl command.
+[[ $(grep -c 'exec.argv1' "$policy") -eq $actions ]] || fail "an action has no exec.argv1"
+for cmd in repair uninstall; do
+  grep -A8 "ryzen-power-manager.$cmd\"" "$policy" | grep -q '<allow_active>auth_admin</allow_active>' ||
+    fail "$cmd must always ask for the password"
+done
 grep -q '/usr/bin/tdpctl' "$work/out.policy" && fail "old path left"
 grep -q '<action id="io.github.iceyio.ryzen-power-manager.apply-config">' "$work/out.policy" ||
   fail "action id changed"

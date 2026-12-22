@@ -4,9 +4,12 @@
 <policyconfig>
   <vendor>ryzen-power-manager</vendor>
   <vendor_url>https://github.com/iceyio/ryzen-power-manager</vendor_url>
+  <!-- One action per tdpctl command, matched by its first argument. Only
+       harmless ones keep the password for a while: otherwise a program could
+       follow a save with an unprompted repair or uninstall. -->
   <action id="io.github.iceyio.ryzen-power-manager.apply-config">
-    <description>Manage ryzen-power-manager</description>
-    <message>Authentication is required to manage ryzen-power-manager</message>
+    <description>Change ryzen-power-manager settings</description>
+    <message>Authentication is required to change ryzen-power-manager settings</message>
     <icon_name>ryzen-power-manager</icon_name>
     <defaults>
       <allow_any>no</allow_any>
@@ -14,5 +17,42 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/tdpctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">apply-config</annotate>
+  </action>
+  <action id="io.github.iceyio.ryzen-power-manager.restart">
+    <description>Restart the ryzen-power-manager service</description>
+    <message>Authentication is required to restart the ryzen-power-manager service</message>
+    <icon_name>ryzen-power-manager</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/tdpctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">restart</annotate>
+  </action>
+  <action id="io.github.iceyio.ryzen-power-manager.repair">
+    <description>Repair ryzen-power-manager</description>
+    <message>Authentication is required to repair ryzen-power-manager</message>
+    <icon_name>ryzen-power-manager</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/tdpctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">repair</annotate>
+  </action>
+  <action id="io.github.iceyio.ryzen-power-manager.uninstall">
+    <description>Uninstall ryzen-power-manager</description>
+    <message>Authentication is required to uninstall ryzen-power-manager</message>
+    <icon_name>ryzen-power-manager</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/tdpctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">uninstall</annotate>
   </action>
 </policyconfig>
