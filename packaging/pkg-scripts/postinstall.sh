@@ -43,9 +43,13 @@ if [ -n "$fresh" ]; then
   else
     setup=1
   fi
+elif [ -e /var/lib/ryzen-power-manager/was-enabled ]; then
+  # Removed earlier with tdpd on; see preremove.sh.
+  systemctl enable --now tdpd.service || setup=1
 elif ! systemctl is-enabled --quiet tdpd.service 2>/dev/null; then
   setup=1
 fi
+rm -f /var/lib/ryzen-power-manager/was-enabled
 if [ -n "$setup" ]; then
   echo "ryzen-power-manager: check your CPU with 'tdpctl check-config', then run"
   echo "  sudo tdpctl repair"
