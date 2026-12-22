@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.4] - 2026-12-22
+
 ### Changed
 
 - Repair and Uninstall in `tdp-gui` always ask for the password. Saving
@@ -409,7 +411,8 @@ First release. Replaces the `tdp-control.sh` script (kept in `legacy/`).
 - `ryzenadj --info` parsing is case-insensitive and reports clearly when the
   power table is unavailable.
 
-[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/iceyio/ryzen-power-manager/compare/v2.3.4...HEAD
+[2.3.4]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.4
 [2.3.3]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.3
 [2.3.2]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.2
 [2.3.1]: https://github.com/iceyio/ryzen-power-manager/releases/tag/v2.3.1

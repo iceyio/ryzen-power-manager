@@ -1,6 +1,6 @@
 # Maintainer: iceyio <136171343+iceyio@users.noreply.github.com>
 pkgname=ryzen-power-manager
-pkgver=2.3.3
+pkgver=2.3.4
 pkgrel=1
 pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
@@ -17,7 +17,7 @@ conflicts=('ryzen-tdp-manager')
 install=ryzen-power-manager.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
-sha256sums=('9d7a441bfca088d8b5f4f50d1ef8791a3f05bc245b3b42a400fa658308c90b9a')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$pkgname-$pkgver"
