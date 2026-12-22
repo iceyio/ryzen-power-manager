@@ -12,6 +12,7 @@
 # to the boot loader). Run it as your normal user; it uses sudo.
 #
 # Usage: curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
+#         (without the settings window: ... | bash -s -- --nogui)
 #    or: bash install.sh [ryzen-power-manager[-nogui]-x86_64.{pkg.tar.zst,deb,rpm} |
 #                         ryzen-power-manager-x86_64-linux.tar.gz [ryzen-power-manager-gui-x86_64-linux.tar.gz]]
 set -euo pipefail
@@ -298,6 +299,14 @@ install_gui() {
   fi
 }
 
+# Removes tdp-gui from an earlier tarball install.
+remove_gui() {
+  [[ -e $PREFIX/bin/tdp-gui ]] || return 0
+  sudo rm -f "$PREFIX/bin/tdp-gui" /usr/local/share/applications/tdp-gui.desktop \
+    "/usr/share/polkit-1/actions/$POLICY"
+  say "Removed $PREFIX/bin/tdp-gui"
+}
+
 start_service_if_supported() {
   tdpctl detect || true
   if tdpctl check-config >/dev/null 2>&1; then
@@ -315,6 +324,13 @@ start_service_if_supported() {
 }
 
 main() {
+  local nogui=
+  if [[ ${1:-} == --nogui ]]; then
+    nogui=1
+    shift
+    [[ $# -eq 0 ]] || die "--nogui downloads the latest release; it takes no file."
+  fi
+  [[ ${1:-} != -* ]] || die "Unknown option: $1"
   [[ $EUID -ne 0 ]] || die "Run this as your normal user, not root; it uses sudo when needed."
   [[ $(uname -m) == x86_64 ]] || die "Only x86_64 is supported."
   grep -q '^vendor_id.*AuthenticAMD' /proc/cpuinfo || die "This is not an AMD CPU."
@@ -331,16 +347,16 @@ main() {
   if [[ $file == *.pkg.tar.zst || (-z $file && $(package_manager) == pacman) ]]; then
     ensure_ryzenadj_arch "$work"
     if [[ -z $file ]]; then
-      file=$work/ryzen-power-manager-x86_64.pkg.tar.zst
-      download_release ryzen-power-manager-x86_64.pkg.tar.zst "$file"
+      file=$work/ryzen-power-manager${nogui:+-nogui}-x86_64.pkg.tar.zst
+      download_release "${file##*/}" "$file"
     fi
     install_arch_package "$file" "$work"
   elif [[ $file == *.deb || $file == *.rpm || (-z $file && $(package_manager) =~ ^(apt-get|dnf|zypper)$) ]]; then
     if [[ -z $file ]]; then
       local ext=rpm
       [[ $(package_manager) != apt-get ]] || ext=deb
-      file=$work/ryzen-power-manager-x86_64.$ext
-      download_release "ryzen-power-manager-x86_64.$ext" "$file"
+      file=$work/ryzen-power-manager${nogui:+-nogui}-x86_64.$ext
+      download_release "${file##*/}" "$file"
     fi
     install_native_package "$file"
   else
@@ -350,10 +366,11 @@ main() {
       file=$work/ryzen-power-manager-x86_64-linux.tar.gz
       download_release ryzen-power-manager-x86_64-linux.tar.gz "$file"
       # A local tarball means an offline install: skip the GUI download.
-      [[ -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || gui=1
+      [[ -n $nogui || -z ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || gui=1
     fi
     install_tarball "$file" "$work"
     [[ -z $gui ]] || install_gui "$work" "$gui_file"
+    [[ -z $nogui ]] || remove_gui
   fi
 
   local need_relogin=

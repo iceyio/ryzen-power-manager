@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh --nogui` installs the latest release without the settings window.
+
 ## [2.4.0] - 2026-12-22
 
 ### Added
