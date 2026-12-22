@@ -2,7 +2,7 @@
 # NOGUI=1 makepkg builds ryzen-power-manager-nogui, without tdp-gui.
 _name=ryzen-power-manager
 pkgname=$_name${NOGUI:+-nogui}
-pkgver=2.4.0
+pkgver=2.4.1
 pkgrel=1
 pkgdesc="Power manager daemon, CLI, tray and settings window for AMD Ryzen mobile APUs (wraps ryzenadj)"
 arch=('x86_64')
@@ -26,7 +26,7 @@ fi
 install=ryzen-power-manager.install
 source=("$_name-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Filled in by updpkgsums after the v$pkgver tag exists.
-sha256sums=('e9339356a54086d376bd56c35a4988cc1cc28d4af80c1effb053d2300353f596')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$_name-$pkgver"
