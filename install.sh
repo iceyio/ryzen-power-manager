@@ -237,7 +237,8 @@ install_tarball() {
 # Hints for SMU access problems that tdpctl repair does not explain.
 smu_hints() {
   if [[ -d /sys/kernel/ryzen_smu_drv ]] || grep -qw iomem=relaxed /proc/cmdline; then
-    warn "ryzenadj still cannot read the power table; see Troubleshooting in the README."
+    warn "ryzenadj cannot read the power table, so live power values will be missing."
+    warn "Power limits may still work: check 'Last apply' in 'tdpctl status'."
     return
   fi
   if grep -qE '\[(integrity|confidentiality)\]' /sys/kernel/security/lockdown 2>/dev/null; then
