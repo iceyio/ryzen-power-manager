@@ -3,7 +3,7 @@
 //! Everything here except [`backend::Ryzenadj`], [`cpu::detect`],
 //! [`cpu::amd_gpu_count`], [`access::detect`],
 //! [`cpufreq::read_caps`] / [`cpufreq::apply`],
-//! [`power::ac_online`], [`resume::suspended_time`], the readers in
+//! the readers in [`power`], [`resume::suspended_time`], the readers in
 //! [`sensors`] and [`health::config_ok`] / [`health::find_in_path`] and [`write_atomic`] is free of
 //! I/O, so the validation and policy logic can be unit-tested.
 

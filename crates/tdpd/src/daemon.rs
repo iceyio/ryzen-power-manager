@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tdp_core::access::PowerAccess;
 use tdp_core::backend::{Backend, BackendError};
-use tdp_core::config::Config;
+use tdp_core::config::{Config, Profile};
 use tdp_core::cpu::Cpu;
 use tdp_core::cpufreq::{self, CpuCaps, Setting};
 use tdp_core::ipc::{ApplyRecord, Capabilities, ProfileSummary, Request, Response, Status};
@@ -19,7 +19,7 @@ use tdp_core::ryzenadj::{
     Feature, Info, build_args, encode_undervolt, extra_args, supports, undervolt_reset_arg,
 };
 use tdp_core::sensors::{self, History};
-use tdp_core::validate::validate_for_cpu;
+use tdp_core::validate::{CPU_CLOCK_MHZ, validate_for_cpu};
 
 /// A suspended-time jump at least this large counts as a resume.
 const RESUME_THRESHOLD: Duration = Duration::from_secs(1);
@@ -144,6 +144,7 @@ pub struct Daemon {
 
 impl Daemon {
     /// Loads and validates the config and loads saved state. Applies nothing.
+    /// Fails only when the config can't be used on this CPU.
     pub fn new(
         config_path: PathBuf,
         state_path: PathBuf,
@@ -291,7 +292,9 @@ impl Daemon {
                 self.resume_followup_at = None;
             }
             r
-        } else if followup_due {
+        } else if followup_due && self.pending_apply.is_none() {
+            // A deferred request applies the whole profile on a later tick;
+            // the follow-up would renew only the limits and drop it.
             self.resume_followup_at = None;
             "resume follow-up"
         } else if retry_due {
@@ -491,7 +494,14 @@ impl Daemon {
         // Validation guarantees the target profile exists.
         let profile = self.cfg.profiles[&name].clone();
 
-        let access = self.host.power_access();
+        let timed = LIMITS_ONLY.contains(&reason);
+        let limits_ok = self.last_apply.as_ref().is_some_and(|a| a.error.is_none());
+        let access = match self.power_access {
+            // The check may run grubby. While the limits apply without
+            // access, timed reapplies can do without a new answer.
+            Some(PowerAccess::NotSetUp) if timed && limits_ok => PowerAccess::NotSetUp,
+            _ => self.host.power_access(),
+        };
         if self.power_access != Some(access) {
             match access {
                 PowerAccess::Available => log::info!("power limits available"),
@@ -550,7 +560,7 @@ impl Daemon {
         // Firmware resets the power limits, not these, so the timed reapplies
         // leave them alone: a hotkey's power mode sticks until the next
         // profile, charger, sleep or reload event.
-        let (cpu_errors, skipped) = if LIMITS_ONLY.contains(&reason) {
+        let (cpu_errors, skipped) = if timed {
             self.last_apply
                 .as_ref()
                 .map(|a| (a.cpu_errors.clone(), a.skipped.clone()))
@@ -577,19 +587,19 @@ impl Daemon {
     /// Reads the chip family until it is known; it is read again after a
     /// limits call fails. Returns whether ryzenadj timed out.
     fn read_family(&mut self) -> bool {
-        let info = self.backend.info();
-        let timed_out = matches!(info, Err(BackendError::Timeout(_)));
-        self.family = info.ok().and_then(|i| i.family);
+        let (family, timed_out) = match self.backend.info() {
+            Ok(i) => (i.family, false),
+            // Printed even when the power table can't be read.
+            Err(BackendError::InfoUnavailable { family, .. }) => (family, false),
+            Err(e) => (None, matches!(e, BackendError::Timeout(_))),
+        };
+        self.family = family;
         self.family_stale = self.family.is_none();
         timed_out
     }
 
     /// The second ryzenadj call. Returns its error and whether it timed out.
-    fn apply_extras(
-        &mut self,
-        profile: &tdp_core::config::Profile,
-        name: &str,
-    ) -> (Option<String>, bool) {
+    fn apply_extras(&mut self, profile: &Profile, name: &str) -> (Option<String>, bool) {
         let Some(family) = self.family.clone() else {
             return (None, false);
         };
@@ -637,7 +647,7 @@ impl Daemon {
     }
 
     /// Writes the profile's CPU settings. Returns write errors and skipped lines.
-    fn apply_cpu(&mut self, profile: &tdp_core::config::Profile) -> (Vec<String>, Vec<String>) {
+    fn apply_cpu(&mut self, profile: &Profile) -> (Vec<String>, Vec<String>) {
         let unit_names: Vec<&str> = locks::UNITS.iter().map(|(u, _)| *u).collect();
         let active = self.host.active_units(&unit_names);
         let tlp = if active.iter().any(|u| u == "tlp.service") {
@@ -647,11 +657,41 @@ impl Daemon {
         };
         self.locks = locks::locks(&active, tlp.as_ref());
         let locked: BTreeSet<Setting> = self.locks.keys().copied().collect();
-        let done = cpufreq::apply(self.host.root(), profile, &locked, self.dry_run);
+        let profile = self.with_stock(profile);
+        let done = cpufreq::apply(self.host.root(), &profile, &locked, self.dry_run);
         for e in &done.errors {
             log::warn!("CPU setting failed: {e}");
         }
         (done.errors, done.skipped)
+    }
+
+    /// The profile with stock values for the CPU settings it leaves out but
+    /// another profile sets, so that profile's values don't stick. Settings no
+    /// profile uses stay `None`: tdpd never touches those.
+    fn with_stock(&self, profile: &Profile) -> Profile {
+        let used = |f: fn(&Profile) -> bool| self.cfg.profiles.values().any(f);
+        let mut p = profile.clone();
+        if p.governor.is_none() && used(|p| p.governor.is_some()) {
+            p.governor.clone_from(&self.stock_governor);
+        }
+        if p.power_mode.is_none() && used(|p| p.power_mode.is_some()) {
+            p.power_mode.clone_from(&self.stock_power_mode);
+        }
+        // The performance governor ignores it; filling it in would report a skip.
+        if p.energy_pref.is_none()
+            && p.governor.as_deref() != Some("performance")
+            && used(|p| p.energy_pref.is_some())
+        {
+            p.energy_pref.clone_from(&self.stock_energy_pref);
+        }
+        if p.boost.is_none() && used(|p| p.boost.is_some()) {
+            p.boost = self.stock_boost;
+        }
+        if p.max_clock_mhz.is_none() && used(|p| p.max_clock_mhz.is_some()) {
+            // Clamped to each core's own maximum when written.
+            p.max_clock_mhz = Some(CPU_CLOCK_MHZ.1);
+        }
+        p
     }
 
     fn status(&mut self, with_info: bool, now: Instant) -> Status {
@@ -812,6 +852,8 @@ mod tests {
         hang: Arc<AtomicBool>,
         /// `--info` output; `None` makes info fail.
         info_text: Arc<Mutex<Option<String>>>,
+        /// The family a failing info still reports.
+        family_without_table: Arc<Mutex<Option<String>>>,
         /// Fails only the calls that have an argument containing this text.
         fail_containing: Arc<Mutex<Option<String>>>,
     }
@@ -836,7 +878,10 @@ mod tests {
             self.info_calls.fetch_add(1, Ordering::SeqCst);
             match &*self.info_text.lock().unwrap() {
                 Some(t) => Ok(tdp_core::ryzenadj::parse_info(t)),
-                None => Err(BackendError::InfoUnavailable("mock".into())),
+                None => Err(BackendError::InfoUnavailable {
+                    message: "mock".into(),
+                    family: self.family_without_table.lock().unwrap().clone(),
+                }),
             }
         }
     }
@@ -1670,6 +1715,88 @@ mod tests {
         env.mock.set_phoenix();
         d.tick(AT(&t0, 60), Some(true), None, S0);
         assert_eq!(d.family.as_deref(), Some("Phoenix"));
+    }
+
+    #[test]
+    fn extras_apply_without_a_power_table() {
+        let env = Env::new("family-no-table");
+        *env.mock.family_without_table.lock().unwrap() = Some("Phoenix".into());
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("balanced").unwrap().skin_temp_c = Some(45);
+        d.start(Instant::now(), Some(true), None, S0);
+        let calls = env.mock.take_all();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1], ["--apu-skin-temp=45"]);
+    }
+
+    #[test]
+    fn timed_reapply_skips_the_access_check_while_limits_work() {
+        let env = Env::new("access-cached");
+        *env.host.access.lock().unwrap() = PowerAccess::NotSetUp;
+        let mut d = env.daemon().unwrap();
+        let t0 = Instant::now();
+        d.start(t0, Some(true), None, S0);
+        *env.host.access.lock().unwrap() = PowerAccess::Available;
+        d.tick(AT(&t0, 60), Some(true), None, S0);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "periodic");
+        assert_eq!(d.power_access, Some(PowerAccess::NotSetUp));
+        d.handle(Request::Reapply, AT(&t0, 70));
+        assert_eq!(d.power_access, Some(PowerAccess::Available));
+    }
+
+    #[test]
+    fn unset_cpu_settings_return_to_stock() {
+        let env = Env::new("back-to-stock");
+        let cpufreq = "sys/devices/system/cpu/cpufreq";
+        let read = || {
+            [
+                "policy1/scaling_governor",
+                "policy1/energy_performance_preference",
+                "boost",
+                "policy1/scaling_max_freq",
+            ]
+            .map(|f| env.sys(&format!("{cpufreq}/{f}")))
+        };
+        let stock = read();
+        let mut d = env.daemon().unwrap();
+        let p = d.cfg.profiles.get_mut("silent").unwrap();
+        p.governor = Some("ondemand".into());
+        p.energy_pref = Some("power".into());
+        p.boost = Some(false);
+        p.max_clock_mhz = Some(1400);
+        p.power_mode = Some("low-power".into());
+        let t0 = Instant::now();
+        d.start(t0, Some(false), None, S0);
+        assert_eq!(read(), ["ondemand", "power", "0", "1400000"]);
+        // On AC, balanced sets none of them.
+        d.tick(AT(&t0, 20), Some(true), None, S0);
+        assert_eq!(read(), stock);
+        assert_eq!(env.sys("sys/firmware/acpi/platform_profile"), "balanced");
+    }
+
+    #[test]
+    fn followup_does_not_drop_a_deferred_switch() {
+        let env = Env::new("followup-pending");
+        let mut d = env.daemon().unwrap();
+        d.cfg.profiles.get_mut("turbo").unwrap().governor = Some("performance".into());
+        let t0 = Instant::now();
+        let slept = Duration::from_secs(60);
+        let set = |p: &str| Request::Set { profile: p.into() };
+        d.start(t0, Some(true), None, S0);
+        d.tick(AT(&t0, 20), Some(true), None, slept);
+        // The second switch is too soon after the first, and still is when
+        // the follow-up comes due at 30 s.
+        d.handle(set("silent"), AT(&t0, 29));
+        d.handle(set("turbo"), AT(&t0, 30));
+        d.tick(AT(&t0, 30), Some(true), None, slept);
+        assert!(d.pending_apply.is_some());
+        d.tick(AT(&t0, 32), Some(true), None, slept);
+        assert_eq!(d.last_apply.as_ref().unwrap().reason, "manual");
+        assert_eq!(
+            env.sys("sys/devices/system/cpu/cpufreq/policy0/scaling_governor"),
+            "performance"
+        );
+        assert_eq!(d.resume_followup_at, None);
     }
 
     #[test]

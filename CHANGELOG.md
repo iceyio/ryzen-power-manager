@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Repair and Uninstall in `tdp-gui` always ask for the password. Saving
+  settings no longer unlocks them for a few minutes.
+- `tdpd` no longer restarts every 5 seconds when its config is broken or the
+  CPU is unsupported. Fix the config, then run `sudo tdpctl repair`.
+
+### Fixed
+
+- Undervolt, graphics clock, skin temperature and APU power were never applied
+  when `ryzenadj` could set limits but not read the power table.
+- A CPU setting (such as `boost = false`) stayed in force after switching to a
+  profile that leaves it out. It now goes back to its stock value.
+- `tdp-gui`: edits made while a save was running were lost. They now wait for
+  the save to finish.
+- A profile switched twice within 2 seconds, about 10 seconds after sleep,
+  could miss its CPU settings.
+- With `grubby` installed, `tdpd` ran it on every periodic reapply.
+- `install.sh` pointed to a Troubleshooting section that does not exist.
+
 ## [2.3.3] - 2026-12-20
 
 ### Fixed

@@ -76,6 +76,8 @@ allow_undervolt = false
 #
 # Settings your chip or kernel can't use are skipped. Settings another power
 # tool (TLP, power-profiles-daemon, tuned, ...) manages are left to that tool.
+# A CPU setting (power_mode to max_clock_mhz) left out here but set in another
+# profile goes back to its stock value.
 # Leaving out gfx_*, skin_temp_c or apu_power_w keeps whatever value was set
 # last, until sleep or a reboot.
 

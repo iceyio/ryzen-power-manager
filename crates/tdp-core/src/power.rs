@@ -13,14 +13,19 @@ pub struct PowerSnapshot {
     pub battery_draw_w: Option<f32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PctMode {
-    Skip,
-    OffAc,
-    Always,
-}
-
-fn read_power_inner(root: &Path, pct_mode: PctMode, need_draw_w: bool) -> PowerSnapshot {
+/// Reads AC state and optionally battery percentage (only when off AC) and
+/// discharging draw in watts in a single pass over `root`.
+///
+/// Adapters are supplies of type `Mains` (barrel chargers), `USB`, or
+/// `USB_*` (USB-C PD, e.g. `USB_PD`, `USB_C`). Supplies with `scope` =
+/// `Device` belong to peripherals and are ignored.
+///
+/// `on_ac` is `Some(true)` if any adapter is online, `Some(false)` if adapters
+/// exist but none is online. Without adapter entries, it falls back to the
+/// system battery's `status` (`Discharging` means battery). `None` if neither
+/// tells. The percentage is averaged over all system batteries.
+// shortcut: plain average ignores battery size, fine unless two unequal packs matter.
+pub fn read_power(root: &Path, need_battery_pct: bool, need_draw_w: bool) -> PowerSnapshot {
     let Ok(entries) = std::fs::read_dir(root) else {
         return PowerSnapshot::default();
     };
@@ -38,7 +43,7 @@ fn read_power_inner(root: &Path, pct_mode: PctMode, need_draw_w: bool) -> PowerS
                 adapter_found = true;
                 if !adapter_online && read(&dir.join("online")).as_deref() == Some("1") {
                     adapter_online = true;
-                    if !need_draw_w && pct_mode != PctMode::Always {
+                    if !need_draw_w {
                         return PowerSnapshot {
                             on_ac: Some(true),
                             battery_percent: None,
@@ -79,12 +84,7 @@ fn read_power_inner(root: &Path, pct_mode: PctMode, need_draw_w: bool) -> PowerS
         battery_says
     };
 
-    let want_pct = match pct_mode {
-        PctMode::Skip => false,
-        PctMode::OffAc => on_ac == Some(false),
-        PctMode::Always => true,
-    };
-    let battery_percent = if want_pct {
+    let battery_percent = if need_battery_pct && on_ac == Some(false) {
         let mut total = 0_u32;
         let mut count = 0_u32;
         for dir in &batteries {
@@ -124,41 +124,10 @@ fn read_power_inner(root: &Path, pct_mode: PctMode, need_draw_w: bool) -> PowerS
     }
 }
 
-/// Reads AC state and optionally battery percentage (only when off AC) and
-/// discharging draw in watts in a single pass over `root`.
-pub fn read_power(root: &Path, need_battery_pct: bool, need_draw_w: bool) -> PowerSnapshot {
-    let pct_mode = if need_battery_pct {
-        PctMode::OffAc
-    } else {
-        PctMode::Skip
-    };
-    read_power_inner(root, pct_mode, need_draw_w)
-}
-
-/// Whether the system runs on external power.
-///
-/// Adapters are supplies of type `Mains` (barrel chargers), `USB`, or
-/// `USB_*` (USB-C PD, e.g. `USB_PD`, `USB_C`). Supplies with `scope` =
-/// `Device` belong to peripherals and are ignored.
-///
-/// `Some(true)` if any adapter is online, `Some(false)` if adapters exist but
-/// none is online. Without adapter entries, falls back to the system battery's
-/// `status` (`Discharging` means battery). `None` if neither tells.
-pub fn ac_online(root: &Path) -> Option<bool> {
-    read_power_inner(root, PctMode::Skip, false).on_ac
-}
-
-/// Charge of the system batteries in percent, averaged over all of them.
-/// `None` without a readable system battery.
-// shortcut: plain average ignores battery size, fine unless two unequal packs matter.
-pub fn battery_percent(root: &Path) -> Option<u8> {
-    read_power_inner(root, PctMode::Always, false).battery_percent
-}
-
 /// Total battery draw in watts while discharging, summed across system
 /// batteries. Returns `None` when no battery is discharging or readable.
 pub fn battery_draw_w(root: &Path) -> Option<f32> {
-    read_power_inner(root, PctMode::Skip, true).battery_draw_w
+    read_power(root, false, true).battery_draw_w
 }
 
 #[expect(
@@ -293,10 +262,13 @@ mod tests {
         ];
         for (name, supplies, want) in cases {
             let root = supply_root(name, supplies);
-            assert_eq!(ac_online(&root), *want, "{name}");
+            assert_eq!(read_power(&root, false, false).on_ac, *want, "{name}");
             fs::remove_dir_all(root).unwrap();
         }
-        assert_eq!(ac_online(Path::new("/nonexistent/power")), None);
+        assert_eq!(
+            read_power(Path::new("/nonexistent/power"), false, false).on_ac,
+            None
+        );
     }
 
     #[test]
@@ -305,10 +277,11 @@ mod tests {
         const BAT1: Supply = ("BAT1", &[("type", "Battery"), ("capacity", "60")]);
         let cases: &[(&str, &[Supply], Option<u8>)] = &[
             ("one", &[mains("0"), BAT0], Some(40)),
-            ("two", &[BAT0, BAT1], Some(50)),
+            ("two", &[mains("0"), BAT0, BAT1], Some(50)),
             (
                 "peripheral-ignored",
                 &[
+                    mains("0"),
                     BAT0,
                     (
                         "hid-mouse-battery",
@@ -322,7 +295,11 @@ mod tests {
         ];
         for (name, supplies, want) in cases {
             let root = supply_root(&format!("pct-{name}"), supplies);
-            assert_eq!(battery_percent(&root), *want, "{name}");
+            assert_eq!(
+                read_power(&root, true, false).battery_percent,
+                *want,
+                "{name}"
+            );
             fs::remove_dir_all(root).unwrap();
         }
     }

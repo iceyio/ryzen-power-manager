@@ -4,7 +4,7 @@
 use crate::process::{RunError, output_with_timeout};
 use crate::ryzenadj::{Info, parse_info};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Duration;
 
 /// How long one ryzenadj call may take before it is killed.
@@ -25,8 +25,12 @@ pub enum BackendError {
     Failed { status: String, stderr: String },
     #[error("ryzenadj did not finish within {} s and was killed", .0.as_secs())]
     Timeout(Duration),
-    #[error("ryzenadj --info unavailable: {0}")]
-    InfoUnavailable(String),
+    #[error("ryzenadj --info unavailable: {message}")]
+    InfoUnavailable {
+        message: String,
+        /// ryzenadj prints the chip family before it needs the power table.
+        family: Option<String>,
+    },
 }
 
 pub trait Backend: Send {
@@ -50,8 +54,8 @@ impl Ryzenadj {
         }
     }
 
-    fn run(&self, args: &[String]) -> Result<String, BackendError> {
-        let out = output_with_timeout(Command::new(&self.path).args(args), self.timeout).map_err(
+    fn output(&self, args: &[String]) -> Result<Output, BackendError> {
+        output_with_timeout(Command::new(&self.path).args(args), self.timeout).map_err(
             |e| match e {
                 RunError::Timeout(t) => BackendError::Timeout(t),
                 RunError::Io(source) => BackendError::Spawn {
@@ -59,7 +63,15 @@ impl Ryzenadj {
                     source,
                 },
             },
-        )?;
+        )
+    }
+
+    fn run(&self, args: &[String]) -> Result<String, BackendError> {
+        Self::check(args, self.output(args)?)
+    }
+
+    /// The stdout of a finished run, or its failure.
+    fn check(args: &[String], out: Output) -> Result<String, BackendError> {
         let status = out.status;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr_bytes = out.stderr;
@@ -87,16 +99,22 @@ impl Backend for Ryzenadj {
     }
 
     fn info(&mut self) -> Result<Info, BackendError> {
-        let out = self.run(&["--info".to_string()]).map_err(|e| match e {
+        let args = ["--info".to_string()];
+        let unavailable = |why: &dyn std::fmt::Display, family| BackendError::InfoUnavailable {
+            message: format!("{why}; {INFO_HINT}"),
+            family,
+        };
+        let out = self.output(&args).map_err(|e| match e {
             // Kept as is so the daemon can tell that ryzenadj hung.
             BackendError::Timeout(_) => e,
-            e => BackendError::InfoUnavailable(format!("{e}; {INFO_HINT}")),
+            e => unavailable(&e, None),
         })?;
-        let info = parse_info(&out);
+        let info = parse_info(&String::from_utf8_lossy(&out.stdout));
+        if let Err(e) = Self::check(&args, out) {
+            return Err(unavailable(&e, info.family));
+        }
         if info.values.is_empty() {
-            return Err(BackendError::InfoUnavailable(format!(
-                "no power table in output; {INFO_HINT}"
-            )));
+            return Err(unavailable(&"no power table in output", info.family));
         }
         Ok(info)
     }
@@ -112,7 +130,10 @@ impl Backend for DryRun {
     }
 
     fn info(&mut self) -> Result<Info, BackendError> {
-        Err(BackendError::InfoUnavailable("dry run".into()))
+        Err(BackendError::InfoUnavailable {
+            message: "dry run".into(),
+            family: None,
+        })
     }
 }
 
@@ -155,21 +176,45 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 
+    /// The error of `info` with this shell script as ryzenadj.
+    fn info_error(name: &str, script: &str, timeout: Duration) -> BackendError {
+        let dir = std::env::temp_dir().join(format!("tdp-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ryzenadj");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut b = Ryzenadj { path, timeout };
+        // A test forking in parallel briefly holds the script open for writing.
+        let err = loop {
+            let err = b.info().unwrap_err();
+            if !err.to_string().contains("Text file busy") {
+                break err;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        std::fs::remove_dir_all(dir).unwrap();
+        err
+    }
+
     #[test]
     fn hung_info_reports_timeout() {
-        let dir = std::env::temp_dir().join(format!("tdp-hang-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("ryzenadj");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 5\n").unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let mut b = Ryzenadj {
-            path: script,
-            timeout: Duration::from_millis(200),
-        };
-        let err = b.info().unwrap_err();
-        std::fs::remove_dir_all(dir).unwrap();
+        let script = "#!/bin/sh\nexec sleep 5\n";
+        let err = info_error("hang", script, Duration::from_millis(200));
         assert!(matches!(err, BackendError::Timeout(_)), "{err}");
+    }
+
+    #[test]
+    fn failed_info_keeps_the_family() {
+        // What ryzenadj 0.19 does without /dev/mem access.
+        let script = "#!/bin/sh\necho 'CPU Family: Cezanne'\n\
+                      echo 'Unable to init power metric table: -1'\nexit 255\n";
+        let err = info_error("family", script, RYZENADJ_TIMEOUT);
+        assert!(err.to_string().contains("exit status: 255"), "{err}");
+        assert!(
+            matches!(&err, BackendError::InfoUnavailable { family: Some(f), .. } if f == "Cezanne"),
+            "{err:?}"
+        );
     }
 
     #[test]

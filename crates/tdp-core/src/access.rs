@@ -42,20 +42,9 @@ fn grub_value(line: &str) -> Option<&str> {
 }
 
 /// Works out why ryzenadj can or can't reach the power limits, in the order
-/// the checks matter. Pure: `detect` supplies the inputs.
-pub fn classify(
-    smu_driver: bool,
-    cmdline: &str,
-    lockdown: &str,
-    grub_default: &str,
-    grubby_args: &str,
-) -> PowerAccess {
-    classify_with(smu_driver, cmdline, lockdown, grub_default, || {
-        grubby_args.to_owned()
-    })
-}
-
-fn classify_with(
+/// the checks matter. `detect` supplies the inputs; `grubby_args` runs only when
+/// nothing else decides.
+fn classify(
     smu_driver: bool,
     cmdline: &str,
     lockdown: &str,
@@ -144,7 +133,7 @@ pub fn iomem_note_at(root: &Path) -> Option<String> {
 
 fn detect_with(root: &Path, grubby: impl FnOnce() -> String) -> PowerAccess {
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
-    classify_with(
+    classify(
         root.join("sys/kernel/ryzen_smu_drv").exists(),
         &read("proc/cmdline"),
         &read("sys/kernel/security/lockdown"),
@@ -194,7 +183,7 @@ mod tests {
     fn classify_order() {
         let none = "[none] integrity confidentiality";
         let lock = "none [integrity] confidentiality";
-        let c = |smu, cmd, lk, grub, grubby| classify(smu, cmd, lk, grub, grubby);
+        let c = |smu, cmd, lk, grub, grubby| classify(smu, cmd, lk, grub, || String::from(grubby));
         assert_eq!(c(true, "", lock, "", ""), PowerAccess::Available);
         assert_eq!(
             c(false, "quiet iomem=relaxed", lock, "", ""),
