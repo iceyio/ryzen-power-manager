@@ -4,7 +4,7 @@
 
 # ryzen-power-manager
 
-**Power, thermal and CPU tuning for AMD Ryzen laptops and handhelds on Linux:<br />a desktop app, system tray, CLI and background daemon.**
+**Power, thermal and CPU tuning for AMD Ryzen laptops and handhelds on Linux.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/iceyio/ryzen-power-manager/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/iceyio/ryzen-power-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/iceyio/ryzen-power-manager?style=flat-square&label=release)](https://github.com/iceyio/ryzen-power-manager/releases/latest)
@@ -27,6 +27,8 @@
 - **Live telemetry** - Real-time gauges and 5-minute history graphs for APU power, battery draw, CPU clock and usage, temperature, and integrated graphics load.
 - **Per-profile tuning** - Customize sustained and boost power limits, temperature targets, CPU governor, boost, energy preference, platform power mode, clock caps, graphics clocks, and Curve Optimizer undervolting.
 - **Automatic switching** - Automatically change profiles between AC, battery, and low battery, and reapply limits after sleep or firmware resets.
+- **Tray and CLI** - Switch profiles from the system tray or with tdpctl, which also shows live values.
+- **Safety limits** - Profiles are checked against power, current, and temperature limits for your CPU class. Undervolting and SoC limits stay off until you enable them.
 
 ## Install
 
@@ -36,17 +38,32 @@ Any distro:
 curl -fsSL https://github.com/iceyio/ryzen-power-manager/releases/latest/download/install.sh | bash
 ```
 
-### Without the settings window
+### No GUI
 
-`ryzen-power-manager-nogui` has the daemon, CLI and tray, but not `tdp-gui`. Download its `.pkg.tar.zst`, `.deb` or `.rpm` and `install.sh` from the [latest release](https://github.com/iceyio/ryzen-power-manager/releases/latest), then:
+Daemon, CLI and tray, without `tdp-gui`.
+
+Debian, Ubuntu:
 
 ```sh
-bash install.sh ryzen-power-manager-nogui-x86_64.deb   # or .rpm, .pkg.tar.zst
+curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.deb}"
+bash install.sh ryzen-power-manager-nogui-x86_64.deb
 ```
 
-With the repositories below, install `ryzen-power-manager-nogui` instead of `ryzen-power-manager`. The two cannot be installed together: `install.sh` replaces one with the other and keeps your config.
+Fedora, openSUSE:
 
-### Automatic updates
+```sh
+curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.rpm}"
+bash install.sh ryzen-power-manager-nogui-x86_64.rpm
+```
+
+Arch Linux:
+
+```sh
+curl -fsSL --remote-name-all "https://github.com/iceyio/ryzen-power-manager/releases/latest/download/{install.sh,ryzen-power-manager-nogui-x86_64.pkg.tar.zst}"
+bash install.sh ryzen-power-manager-nogui-x86_64.pkg.tar.zst
+```
+
+### Package repositories
 
 <details>
 <summary>Fedora 44, 45</summary>
@@ -115,7 +132,7 @@ Then run `sudo nixos-rebuild switch`.
 
 </details>
 
-> **Secure Boot:** it blocks `iomem=relaxed`, which power limits need. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
+> **Note:** it blocks `iomem=relaxed`, which power limits need. Install the [`ryzen_smu`](https://github.com/amkillam/ryzen_smu) kernel module instead.
 
 <details>
 <summary>Build from source or uninstall</summary>
